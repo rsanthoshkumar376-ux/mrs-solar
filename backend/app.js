@@ -25,6 +25,7 @@ import workforceRoutes, { seedWorkforceDefaults } from './routes/workforce.js';
 import passwordManagementRoutes from './routes/passwordManagement.js';
 import supportRoutes from './routes/support.js';
 import managerRoutes from './routes/manager.js';
+import referralRoutes, { calculateReferralTier } from './routes/referrals.js';
 import { runDailyInterestAndPenaltyCheck } from './utils/scheduler.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -78,6 +79,7 @@ app.use(['/api/workforce', '/workforce'], workforceRoutes);
 app.use('/api/admin/password-management', passwordManagementRoutes);
 app.use(['/api/support', '/support'], supportRoutes);
 app.use(['/api/manager', '/manager'], managerRoutes);
+app.use(['/api/referrals', '/referrals'], referralRoutes);
 
 // Serve Frontend Static Production Build
 const frontendDistPath = path.join(__dirname, '..', 'frontend', 'dist');
@@ -136,6 +138,70 @@ app.post(['/api/leads', '/leads'], async (req, res) => {
       status: 'New',
       createdAt: new Date().toISOString()
     });
+
+    // If referred by an existing customer, automatically register in referrals for Manager & Owner confirmation
+    if (referralCode && referralCode.trim()) {
+      try {
+        const cleanRef = referralCode.trim().replace(/^MRS-/i, '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+        const allCusts = (await db.find('customers')) || [];
+        const referrer = allCusts.find(cust => {
+          const cId = (cust.customerId || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+          return cId === cleanRef;
+        });
+
+        if (referrer) {
+          const allRefs = (await db.find('referrals')) || [];
+          const myApproved = allRefs.filter(r => r.referrerCustomerId === referrer.customerId && r.status === 'approved');
+          const tierInfo = calculateReferralTier(myApproved.length);
+          const newRefId = `REF-${Date.now().toString().slice(-6)}`;
+
+          await db.create('referrals', {
+            referralId: newRefId,
+            referrerCustomerId: referrer.customerId,
+            referrerName: referrer.fullName || referrer.customerId,
+            referrerMobile: referrer.mobileNumber || '',
+            referredName: String(fullName).trim(),
+            referredMobile: String(mobileNumber).trim().slice(-10),
+            systemCapacityKw: Number(systemCapacity) || 3,
+            district: district || referrer.district || 'Thiruvallur',
+            referralTier: tierInfo.tier,
+            rewardAmount: tierInfo.reward,
+            status: 'pending_approval',
+            appliedToEmi: false,
+            appliedEmiNumber: null,
+            notes: `Submitted via Referral Website (Code: ${referralCode})`,
+            createdAt: new Date().toISOString(),
+            approvedBy: null,
+            approvedAt: null
+          });
+
+          const notifTitle = `🎁 New Referral Lead: ${fullName} (₹${tierInfo.reward})`;
+          const notifMsg = `${referrer.fullName} referred ${fullName} (${mobileNumber}). Tier ${tierInfo.tier} reward of ₹${tierInfo.reward} ready for Manager/Owner confirmation.`;
+          await Promise.all([
+            db.create('notifications', {
+              role: 'manager',
+              type: 'NEW_REFERRAL',
+              title: notifTitle,
+              message: notifMsg,
+              referralId: newRefId,
+              read: false,
+              createdAt: new Date().toISOString()
+            }),
+            db.create('notifications', {
+              role: 'admin',
+              type: 'NEW_REFERRAL',
+              title: notifTitle,
+              message: notifMsg,
+              referralId: newRefId,
+              read: false,
+              createdAt: new Date().toISOString()
+            })
+          ]);
+        }
+      } catch (refErr) {
+        console.warn('Auto-referral creation warning:', refErr.message);
+      }
+    }
 
     // Notify Administrator of new prospective lead / referral inquiry
     try {

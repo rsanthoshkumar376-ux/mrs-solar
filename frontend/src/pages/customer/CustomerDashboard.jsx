@@ -140,11 +140,19 @@ export default function CustomerDashboard() {
     setTimeout(() => setCopiedPaymentLink(false), 2500);
   };
 
+  const getPayableAmount = (emi) => {
+    if (!emi) return 0;
+    if (emi.netPayableAmount !== undefined) return Number(emi.netPayableAmount);
+    const base = (Number(emi.emiAmount) || 0) + (Number(emi.lateFee) || 0);
+    const disc = Number(emi.referralDiscountApplied) || 0;
+    return Math.max(0, base - disc);
+  };
+
   const handleDownloadQr = (emiToPay = selectedEmi) => {
     if (!emiToPay) return;
     const activeUpiId = customer?.activeUpi?.upiId || 'rsanthoshkumar376@oksbi';
     const activePayeeName = customer?.activeUpi?.payeeName || 'Mr Santhoshkumar R';
-    const totalAmount = (emiToPay.emiAmount + (emiToPay.lateFee || 0)).toFixed(2);
+    const totalAmount = getPayableAmount(emiToPay).toFixed(2);
     const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=500x500&data=upi://pay?pa=${activeUpiId}%26pn=${encodeURIComponent(activePayeeName)}%26am=${totalAmount}%26cu=INR%26tn=EMI_${emiToPay.emiNumber}_${customer?.customerId || ''}`;
     const link = document.createElement('a');
     link.href = qrUrl;
@@ -158,7 +166,7 @@ export default function CustomerDashboard() {
   const handleLaunchUpi = (appKey, emiToPay = selectedEmi) => {
     if (!emiToPay) return;
     setLaunchingApp(appKey);
-    const amount = (emiToPay.emiAmount + (emiToPay.lateFee || 0)).toFixed(2);
+    const amount = getPayableAmount(emiToPay).toFixed(2);
     const payeeVpa = customer?.activeUpi?.upiId || 'rsanthoshkumar376@oksbi';
     const payeeName = customer?.activeUpi?.payeeName || 'Mr Santhoshkumar R';
     const cleanCustId = (customer?.customerId || '').replace(/[^a-zA-Z0-9]/g, '');
@@ -273,7 +281,7 @@ export default function CustomerDashboard() {
       desc: t.folderPaymentsDesc || 'UPI Quick Pay, loan schedule & calculator',
       icon: CreditCard,
       badge: nextPendingEmi 
-        ? (nextPendingEmi.status === 'Overdue' ? 'Overdue Due' : formatCurrency(nextPendingEmi.emiAmount + (nextPendingEmi.lateFee || 0))) 
+        ? (nextPendingEmi.status === 'Overdue' ? 'Overdue Due' : formatCurrency(getPayableAmount(nextPendingEmi))) 
         : 'All Paid Off',
       badgeAlert: nextPendingEmi?.status === 'Overdue'
     },
@@ -666,14 +674,52 @@ export default function CustomerDashboard() {
                       </div>
                     </div>
 
+                    {/* Referral Discount Notice if Active */}
+                    {nextPendingEmi.referralDiscountApplied > 0 && (
+                      <div className="p-3.5 rounded-xl bg-gradient-to-r from-emerald-950/90 via-teal-950/80 to-slate-900 border border-emerald-500/50 flex items-center justify-between shadow-md">
+                        <div className="flex items-center space-x-2.5">
+                          <div className="w-8 h-8 rounded-lg bg-emerald-500/20 text-emerald-300 flex items-center justify-center shrink-0">
+                            <Sparkles className="w-4 h-4 text-emerald-300" />
+                          </div>
+                          <div>
+                            <p className="text-xs font-black text-emerald-300">
+                              {lang === 'ta' 
+                                ? `🎉 ₹${nextPendingEmi.referralDiscountApplied.toLocaleString('en-IN')} பரிந்துரை கழிவு சேர்க்கப்பட்டுள்ளது!` 
+                                : `🎉 ₹${nextPendingEmi.referralDiscountApplied.toLocaleString('en-IN')} Referral Discount Applied!`}
+                            </p>
+                            <p className="text-[11px] text-slate-300">
+                              {lang === 'ta' 
+                                ? `தவணை: ₹${nextPendingEmi.emiAmount.toLocaleString('en-IN')} | கழிவு: -₹${nextPendingEmi.referralDiscountApplied.toLocaleString('en-IN')} | நீங்கள் செலுத்த வேண்டிய மீதித் தொகை: ₹${getPayableAmount(nextPendingEmi).toLocaleString('en-IN')}` 
+                                : `Base EMI: ₹${nextPendingEmi.emiAmount.toLocaleString('en-IN')} | Discount: -₹${nextPendingEmi.referralDiscountApplied.toLocaleString('en-IN')} | You only pay remaining ₹${getPayableAmount(nextPendingEmi).toLocaleString('en-IN')} alone!`}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
                     <div className="flex justify-between items-center bg-gradient-to-r from-teal-600 to-emerald-600 text-white p-4 sm:p-5 rounded-2xl shadow-lg shadow-teal-600/20">
                       <div>
-                        <p className="text-xs uppercase font-bold tracking-wider text-teal-100">{t.totalOutstandingDue}</p>
-                        <p className="text-[11px] text-teal-200 mt-0.5">{t.includingLateFees}</p>
+                        <p className="text-xs uppercase font-bold tracking-wider text-teal-100">
+                          {nextPendingEmi.referralDiscountApplied > 0 
+                            ? (lang === 'ta' ? 'கழிவு போக செலுத்த வேண்டிய மீதித் தொகை' : 'Net Remaining Amount Payable') 
+                            : t.totalOutstandingDue}
+                        </p>
+                        <p className="text-[11px] text-teal-200 mt-0.5">
+                          {nextPendingEmi.referralDiscountApplied > 0 
+                            ? `Original EMI: ₹${nextPendingEmi.emiAmount} - Referral Discount: ₹${nextPendingEmi.referralDiscountApplied}` 
+                            : t.includingLateFees}
+                        </p>
                       </div>
-                      <p className="text-3xl font-black">
-                        {formatCurrency(nextPendingEmi.emiAmount + (nextPendingEmi.lateFee || 0))}
-                      </p>
+                      <div className="text-right">
+                        {nextPendingEmi.referralDiscountApplied > 0 && (
+                          <span className="text-xs text-emerald-200 line-through block opacity-80">
+                            {formatCurrency(nextPendingEmi.emiAmount + (nextPendingEmi.lateFee || 0))}
+                          </span>
+                        )}
+                        <p className="text-3xl font-black">
+                          {formatCurrency(getPayableAmount(nextPendingEmi))}
+                        </p>
+                      </div>
                     </div>
                   </div>
 
@@ -716,7 +762,7 @@ export default function CustomerDashboard() {
                     </div>
 
                     <a
-                      href={`upi://pay?pa=${customer?.activeUpi?.upiId || 'rsanthoshkumar376@oksbi'}&pn=${encodeURIComponent(customer?.activeUpi?.payeeName || 'Mr Santhoshkumar R')}&am=${(nextPendingEmi.emiAmount + (nextPendingEmi.lateFee || 0)).toFixed(2)}&cu=INR&tn=EMI_${nextPendingEmi.emiNumber}_${(customer?.customerId || '').replace(/[^a-zA-Z0-9]/g, '')}`}
+                      href={`upi://pay?pa=${customer?.activeUpi?.upiId || 'rsanthoshkumar376@oksbi'}&pn=${encodeURIComponent(customer?.activeUpi?.payeeName || 'Mr Santhoshkumar R')}&am=${getPayableAmount(nextPendingEmi).toFixed(2)}&cu=INR&tn=EMI_${nextPendingEmi.emiNumber}_${(customer?.customerId || '').replace(/[^a-zA-Z0-9]/g, '')}`}
                       className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-500 text-white font-black rounded-xl transition-all shadow-lg shadow-emerald-600/20 flex items-center justify-center space-x-2 text-xs sm:text-sm"
                     >
                       <Zap className="w-4 h-4 text-yellow-300 fill-current" />
@@ -734,7 +780,7 @@ export default function CustomerDashboard() {
 
                     <div className="w-44 h-44 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl flex items-center justify-center mx-auto p-2.5 shadow-sm">
                       <img 
-                        src={`https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=upi://pay?pa=${customer?.activeUpi?.upiId || 'rsanthoshkumar376@oksbi'}%26pn=${encodeURIComponent(customer?.activeUpi?.payeeName || 'Mr Santhoshkumar R')}%26am=${(nextPendingEmi.emiAmount + (nextPendingEmi.lateFee || 0)).toFixed(2)}%26cu=INR%26tn=EMI_${nextPendingEmi.emiNumber}_${(customer?.customerId || '').replace(/[^a-zA-Z0-9]/g, '')}`}
+                        src={`https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=upi://pay?pa=${customer?.activeUpi?.upiId || 'rsanthoshkumar376@oksbi'}%26pn=${encodeURIComponent(customer?.activeUpi?.payeeName || 'Mr Santhoshkumar R')}%26am=${getPayableAmount(nextPendingEmi).toFixed(2)}%26cu=INR%26tn=EMI_${nextPendingEmi.emiNumber}_${(customer?.customerId || '').replace(/[^a-zA-Z0-9]/g, '')}`}
                         alt="Payment QR Code"
                         className="w-full h-full object-contain rounded-lg"
                       />
@@ -1280,7 +1326,7 @@ export default function CustomerDashboard() {
             {/* UPI QR Code */}
             <div className="w-52 h-52 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl flex items-center justify-center mx-auto relative overflow-hidden p-3 shadow-inner">
               <img 
-                src={`https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=upi://pay?pa=${customer?.activeUpi?.upiId || 'rsanthoshkumar376@oksbi'}%26pn=${encodeURIComponent(customer?.activeUpi?.payeeName || 'Mr Santhoshkumar R')}%26am=${(selectedEmi.emiAmount + (selectedEmi.lateFee || 0)).toFixed(2)}%26cu=INR%26tn=EMI_${selectedEmi.emiNumber}_${(customer?.customerId || '').replace(/[^a-zA-Z0-9]/g, '')}`}
+                src={`https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=upi://pay?pa=${customer?.activeUpi?.upiId || 'rsanthoshkumar376@oksbi'}%26pn=${encodeURIComponent(customer?.activeUpi?.payeeName || 'Mr Santhoshkumar R')}%26am=${getPayableAmount(selectedEmi).toFixed(2)}%26cu=INR%26tn=EMI_${selectedEmi.emiNumber}_${(customer?.customerId || '').replace(/[^a-zA-Z0-9]/g, '')}`}
                 alt="Payment QR Code"
                 className="w-full h-full object-contain rounded"
               />
@@ -1299,8 +1345,18 @@ export default function CustomerDashboard() {
             </div>
 
             <div className="text-center space-y-1">
-              <p className="text-[10px] uppercase font-bold text-slate-400 tracking-widest">{t.amountToTransfer || 'Amount to transfer'}</p>
-              <p className="text-3xl font-black text-teal-600 dark:text-teal-400">{formatCurrency(selectedEmi.emiAmount + (selectedEmi.lateFee || 0))}</p>
+              {selectedEmi.referralDiscountApplied > 0 && (
+                <div className="mb-2 p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-700 text-xs text-emerald-700 dark:text-emerald-300">
+                  <span className="font-bold">🎉 ₹{selectedEmi.referralDiscountApplied.toLocaleString('en-IN')} Referral Discount Applied!</span>
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                    Original EMI: ₹{selectedEmi.emiAmount} | Discount: -₹{selectedEmi.referralDiscountApplied}
+                  </div>
+                </div>
+              )}
+              <p className="text-[10px] uppercase font-bold text-slate-400 tracking-widest">
+                {selectedEmi.referralDiscountApplied > 0 ? 'Remaining Amount to Transfer' : (t.amountToTransfer || 'Amount to transfer')}
+              </p>
+              <p className="text-3xl font-black text-teal-600 dark:text-teal-400">{formatCurrency(getPayableAmount(selectedEmi))}</p>
               <p className="text-[11px] text-slate-500 font-medium">
                 A/c: {customer?.activeUpi?.payeeName || 'Mr Santhoshkumar R'} ({customer?.activeUpi?.upiId || 'rsanthoshkumar376@oksbi'})
               </p>
@@ -1309,7 +1365,7 @@ export default function CustomerDashboard() {
             {/* DIRECT UPI APP LINK FOR MOBILE */}
             <div className="space-y-2">
               <a
-                href={`upi://pay?pa=${customer?.activeUpi?.upiId || 'rsanthoshkumar376@oksbi'}&pn=${encodeURIComponent(customer?.activeUpi?.payeeName || 'Mr Santhoshkumar R')}&am=${(selectedEmi.emiAmount + (selectedEmi.lateFee || 0)).toFixed(2)}&cu=INR&tn=EMI_${selectedEmi.emiNumber}_${(customer?.customerId || '').replace(/[^a-zA-Z0-9]/g, '')}`}
+                href={`upi://pay?pa=${customer?.activeUpi?.upiId || 'rsanthoshkumar376@oksbi'}&pn=${encodeURIComponent(customer?.activeUpi?.payeeName || 'Mr Santhoshkumar R')}&am=${getPayableAmount(selectedEmi).toFixed(2)}&cu=INR&tn=EMI_${selectedEmi.emiNumber}_${(customer?.customerId || '').replace(/[^a-zA-Z0-9]/g, '')}`}
                 className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl transition-colors shadow-lg shadow-emerald-500/20 flex items-center justify-center space-x-2 text-sm"
               >
                 <Zap className="w-4 h-4 text-yellow-300 fill-current" />

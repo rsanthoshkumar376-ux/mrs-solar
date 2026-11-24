@@ -51,7 +51,9 @@ export default function UpiPaymentModal({
   const payeeVpa = activeUpi?.upiId || 'rsanthoshkumar376@oksbi';
   const payeeName = activeUpi?.payeeName || 'Mr Santhoshkumar R';
   const payeeMobile = activeUpi?.mobileNumber || '8072454996';
-  const totalAmountNum = (Number(emi.emiAmount) || 0) + (Number(emi.lateFee) || 0);
+  const referralDiscount = Number(emi.referralDiscountApplied) || 0;
+  const baseTotalNum = (Number(emi.emiAmount) || 0) + (Number(emi.lateFee) || 0);
+  const totalAmountNum = emi.netPayableAmount !== undefined ? Number(emi.netPayableAmount) : Math.max(0, baseTotalNum - referralDiscount);
   const formattedAmount = totalAmountNum.toFixed(2);
   const cleanCustId = (customer?.customerId || '').replace(/[^a-zA-Z0-9]/g, '');
   const note = `EMI_${emi.emiNumber}_${cleanCustId}`;
@@ -177,7 +179,18 @@ export default function UpiPaymentModal({
             </div>
             
             <div className="flex items-baseline justify-between mt-2">
+              {referralDiscount > 0 && (
+                <div className="mb-1">
+                  <span className="text-xs text-emerald-200 line-through opacity-80 mr-2">{formatCurrency(baseTotalNum)}</span>
+                  <span className="text-[10px] bg-emerald-500/30 text-emerald-200 px-2 py-0.5 rounded-full font-bold">
+                    -₹{referralDiscount.toLocaleString('en-IN')} Referral Discount
+                  </span>
+                </div>
+              )}
               <h2 className="text-2xl sm:text-3xl font-black">{formatCurrency(totalAmountNum)}</h2>
+              {referralDiscount > 0 && (
+                <p className="text-[10px] text-teal-100 font-medium">Net remaining balance for this EMI alone</p>
+              )}
               <span className="text-xs text-teal-100/90 font-medium">
                 {emi.lateFee > 0 ? (lang === 'ta' ? `தாமதக் கட்டணம்: ₹${emi.lateFee}` : `Late Fee: ₹${emi.lateFee}`) : (lang === 'ta' ? 'அபராதம் இல்லை' : 'No late fee')}
               </span>

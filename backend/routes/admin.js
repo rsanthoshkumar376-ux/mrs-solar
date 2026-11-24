@@ -818,14 +818,48 @@ router.post('/payments/mark-paid', authenticateToken, authorizeRole(['admin']), 
     const totalPaidAmount = Math.round((baseEmi + lateFee) * 100) / 100;
     const finalUtr = utrNumber ? String(utrNumber).trim() : (customer.submittedUtr || '');
 
+    // Check if customer has an approved referral discount available
+    const referralDiscountAvailable = Number(customer.referralDiscountAvailable) || 0;
+    let referralDiscountApplied = 0;
+    let netPaidByCustomer = totalPaidAmount;
+
+    if (referralDiscountAvailable > 0) {
+      referralDiscountApplied = Math.min(referralDiscountAvailable, totalPaidAmount);
+      netPaidByCustomer = Math.max(0, totalPaidAmount - referralDiscountApplied);
+      customer.referralDiscountAvailable = Math.max(0, referralDiscountAvailable - referralDiscountApplied);
+
+      // Also mark approved referrals as applied to this EMI
+      try {
+        const allRefs = (await db.find('referrals')) || [];
+        const unappliedRefs = allRefs.filter(r => r.referrerCustomerId === customer.customerId && r.status === 'approved' && !r.appliedToEmi);
+        let remDisc = referralDiscountApplied;
+        for (const ref of unappliedRefs) {
+          if (remDisc <= 0) break;
+          const refReward = Number(ref.rewardAmount) || 0;
+          await db.updateOne('referrals', { _id: ref._id }, {
+            appliedToEmi: true,
+            appliedEmiNumber: Number(emiNumber),
+            appliedDate: paidDate.toISOString()
+          });
+          remDisc -= refReward;
+        }
+      } catch (refErr) {
+        console.warn('Could not update referrals appliedToEmi flag:', refErr.message);
+      }
+    }
+
     // Mark paid in schedule
     customer.emiSchedule[scheduleIndex].status = 'Paid';
     customer.emiSchedule[scheduleIndex].paidAmount = totalPaidAmount;
+    customer.emiSchedule[scheduleIndex].referralDiscountApplied = referralDiscountApplied;
+    customer.emiSchedule[scheduleIndex].netPaidByCustomer = netPaidByCustomer;
     customer.emiSchedule[scheduleIndex].paidDate = paidDate.toISOString().split('T')[0];
     customer.emiSchedule[scheduleIndex].lateFee = lateFee;
     customer.emiSchedule[scheduleIndex].totalOutstanding = 0;
     customer.emiSchedule[scheduleIndex].utrNumber = finalUtr;
-    customer.emiSchedule[scheduleIndex].remarks = remarks || (finalUtr ? `Paid via UPI (UTR: ${finalUtr})` : 'Marked paid by admin');
+    customer.emiSchedule[scheduleIndex].remarks = remarks || (referralDiscountApplied > 0 
+      ? `Paid remaining ₹${netPaidByCustomer.toLocaleString('en-IN')} (₹${referralDiscountApplied.toLocaleString('en-IN')} Referral Discount applied)` 
+      : (finalUtr ? `Paid via UPI (UTR: ${finalUtr})` : 'Marked paid by admin'));
 
     // Clear requestingEmi and submittedUtr if matching this EMI
     if (customer.requestingEmi === Number(emiNumber)) {
@@ -848,6 +882,8 @@ router.post('/payments/mark-paid', authenticateToken, authorizeRole(['admin']), 
       paymentDate: paidDate.toISOString().split('T')[0],
       paidAmount: totalPaidAmount,
       baseEmiAmount: baseEmi,
+      referralDiscountApplied,
+      netPaidByCustomer,
       interestPaid: Number(emi.interestPaid || 0),
       principalPaid: Number(emi.principalPaid || 0),
       lateFeePaid: lateFee,

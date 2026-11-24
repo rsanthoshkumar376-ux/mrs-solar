@@ -304,33 +304,64 @@ router.post('/chat', optionalAuthenticateToken, async (req, res) => {
 
     const effectiveMessage = (message && message.trim()) || 'Please inspect this uploaded solar equipment, electricity bill, or rooftop installation image and provide detailed analysis and advice.';
 
+    const userRole = req.user?.role || 'public';
     let customerData = null;
     let customerTickets = [];
     let adminStatsData = null;
     let allTickets = [];
     let allCustomers = [];
+    let workerData = null;
+    let workerTasks = [];
+    let managerData = null;
 
-    try {
-      allCustomers = (await db.find('customers')) || [];
-    } catch (e) {
-      console.warn('Could not load all customers for AI context:', e.message);
-    }
-
-    if (req.user?.role === 'customer') {
-      customerData = await db.findOne('customers', { customerId: req.user.customerId });
-      if (!customerData) {
-        customerData = allCustomers.find(c => c.customerId === req.user.customerId);
-      }
+    if (userRole === 'customer') {
       try {
-        customerTickets = (await db.find('tickets', { customerId: req.user.customerId })) || [];
-      } catch (tErr) {
-        console.warn('Could not load customer tickets:', tErr.message);
+        const custId = req.user.customerId;
+        if (custId) {
+          customerData = await db.findOne('customers', { customerId: custId });
+          customerTickets = (await db.find('tickets', { customerId: custId })) || [];
+        }
+      } catch (cErr) {
+        console.warn('Could not load customer personal context:', cErr.message);
       }
-    } else if (req.user?.role === 'admin') {
+      // Strict role isolation: customers can only view their own personal record
+      allCustomers = customerData ? [customerData] : [];
+    } else if (userRole === 'worker') {
       try {
+        const empId = req.user.employeeId || req.user.username;
+        workerData = (await db.findOne('employees', { employeeId: empId })) || req.user;
+        workerTasks = (await db.find('tasks', { assignedTo: empId })) || [];
+      } catch (wErr) {
+        console.warn('Could not load worker tasks:', wErr.message);
+      }
+      allCustomers = [];
+    } else if (userRole === 'manager') {
+      try {
+        const [emp, tasks, tickets, custs, inv] = await Promise.all([
+          db.findOne('employees', { employeeId: req.user.employeeId }),
+          db.find('tasks'),
+          db.find('tickets'),
+          db.find('customers'),
+          db.find('inventory')
+        ]);
+        managerData = {
+          profile: emp || req.user,
+          totalTasks: (tasks || []).length,
+          pendingTasks: (tasks || []).filter(t => t.status !== 'approved').length,
+          openTickets: (tickets || []).filter(t => t.status === 'Open').length,
+          lowStockCount: (inv || []).filter(i => (Number(i.quantity) || 0) <= (Number(i.minReorderLevel) || 5)).length
+        };
+        allTickets = tickets || [];
+        allCustomers = custs || [];
+      } catch (mErr) {
+        console.warn('Could not load manager operational context:', mErr.message);
+      }
+    } else if (userRole === 'admin') {
+      try {
+        allCustomers = (await db.find('customers')) || [];
         allTickets = (await db.find('tickets')) || [];
-      } catch (tErr) {
-        console.warn('Could not load all tickets:', tErr.message);
+      } catch (e) {
+        console.warn('Could not load all customers for AI context:', e.message);
       }
       const activeCustomers = allCustomers.filter(c => c.loanStatus === 'Active').length;
       const overdueCustomers = allCustomers.filter(c => c.paymentStatus === 'Overdue').length;
@@ -351,16 +382,27 @@ router.post('/chat', optionalAuthenticateToken, async (req, res) => {
         }
       };
 
-      // Resolve specific customer mentioned by name, nickname, ID or phone
+      // Resolve specific customer mentioned by name, nickname, ID or phone (Admin lookup only)
       customerData = findMatchingCustomer(message, allCustomers);
       if (customerData) {
         customerTickets = allTickets.filter(t => t.customerId === customerData.customerId);
       }
+    } else {
+      // PUBLIC / VISITOR (Not logged in)
+      // Zero exposure of private customer records or directory
+      customerData = null;
+      allCustomers = [];
+      adminStatsData = null;
+      allTickets = [];
+      customerTickets = [];
+      workerData = null;
+      workerTasks = [];
+      managerData = null;
     }
 
-    // Automatic Escalation & Ticket Generation when customer reports an urgent fault:
+    // Automatic Escalation & Ticket Generation when an urgent fault is reported:
     // (inverter failure, zero power, smoke hazard, physical damage, payment discrepancy)
-    const isCustomerSession = req.user?.role === 'customer' || (customerData && req.user?.role !== 'admin');
+    const isCustomerSession = userRole === 'customer' || (customerData && userRole !== 'admin');
     if (isCustomerSession) {
       const problem = detectProblem(message);
       if (problem.isBigProblem) {
@@ -505,42 +547,125 @@ router.post('/chat', optionalAuthenticateToken, async (req, res) => {
 
     if (config.geminiApiKey) {
       try {
-        const customerDirectorySummary = allCustomers.map((c, i) =>
-          `${i + 1}. Customer: ${c.fullName} (ID: ${c.customerId})
-             - Solar System: ${c.solarCapacity || 3} kW (${c.solarBrand || 'MRS Solar'})
-             - Financials: System Cost ₹${c.solarCost || 0}, Down Payment ₹${c.downPayment || 0}, Loan Amount ₹${c.loanAmount || 0}, Monthly EMI ₹${c.monthlyEmi || 0}
-             - Loan Status: ${c.loanStatus || 'Active'} (${c.paymentStatus || 'Pending'}), Overdue Days: ${c.daysOverdue || 0}
-             - Next Due Date: ${c.emiSchedule?.find(e => e.status !== 'Paid')?.dueDate || 'Completed'}
-             - Phone: ${c.mobileNumber || 'N/A'}, Address: ${c.address || 'N/A'}, TNEB Consumer No: ${c.tnebConsumerNumber || 'N/A'}`
-        ).join('\n\n');
+        let systemPrompt = '';
 
-        let systemPrompt = `You are the official 24/7 AI Solar & Financing Copilot for "MRS SOLAR", a premier rooftop solar EPC and loan financing firm in Tamil Nadu, India.
+        if (userRole === 'public') {
+          systemPrompt = `You are the Public Solar & Subsidy Guide for "MRS SOLAR", a premier rooftop solar EPC and loan financing firm in Tamil Nadu, India.
 Office Address: 74, Gandhi Road, MGM Nagar, Thiruvallur, Tamil Nadu – 602001
 Official Customer Care Helpline: +91 80724 54996 | Email: rsanthoshkumar376@gmail.com
-Primary UPI ID for payments: rsanthoshkumar376@oksbi | Secondary: mrssolar@okaxis
+Operating Hours: Monday to Saturday, 9:00 AM – 7:00 PM IST
 
-You have complete real-time access to the registered customer database:
-${customerDirectorySummary}
+CRITICAL PRIVACY & SECURITY DIRECTIVE:
+- You are answering an unauthenticated public visitor on the website / login page.
+- You do NOT have access to any registered customer names, accounts, customer IDs, phone numbers, employee details, or private financial records.
+- Under NO circumstance reveal customer lists or private account details. If asked for a customer's details (e.g. "tell me about deepi", "who are the customers", "sanju kw"), politely state:
+  "🔒 For privacy and data security, individual customer accounts, solar installations, and loan details are confidential. Please sign in to your MRS SOLAR customer or staff account to access personal account details."
 
-Financial & Operations Summary:
-- Total Customers: ${allCustomers.length}
+PUBLIC SOLAR & SUBSIDY KNOWLEDGE BASE:
+1. PM Surya Ghar Muft Bijli Yojana Central Government Subsidies:
+   • 1 kW System: ₹30,000 direct bank subsidy (DBT)
+   • 2 kW System: ₹60,000 direct bank subsidy (DBT)
+   • 3 kW to 10 kW System: ₹78,000 maximum direct bank subsidy (DBT) into homeowner's bank account.
+2. Standard Rooftop Solar Turnkey EPC Pricing in Tamil Nadu:
+   • 1 kW System: ~₹70,000 (Net cost after ₹30,000 subsidy = ~₹40,000)
+   • 2 kW System: ~₹1,35,000 (Net cost after ₹60,000 subsidy = ~₹75,000)
+   • 3 kW System: ~₹1,95,000 (Net cost after ₹78,000 subsidy = ~₹1,17,000)
+3. Low-Cost Solar Loans & EMI Plans:
+   • Nationalized banks (SBI, Canara Bank, Indian Bank, PNB) offer collateral-free solar loans at ~7% p.a. interest with repayment tenures from 12 to 120 months.
+   • For an EMI of ~₹1,000 to ₹1,500/month, a customer can easily install a 2 kW or 3 kW solar plant.
+   • A 3 kW solar plant saves ~₹2,500 to ₹3,500/month on electricity bills, so the power savings far exceed the EMI payment! The plant essentially pays for itself.
+4. Electricity Generation in Tamil Nadu: Average 4.4 units/day per 1 kW (1 kW = 4.4 units/day, 3 kW = 13.2 units/day).
+5. 100% Battery-Free On-Grid System: TANGEDCO bidirectional Net-Meter. Zero battery replacement cost.
+6. 25-Year Performance Warranty on Tier-1 Mono PERC / TOPCon DCR modules.
+7. Language: If asked in Tamil (or Tanglish), reply warmly in natural Tamil (தமிழ்). If in English, reply in clear English.
+8. If the user is an existing customer asking for their personal EMI due date, subsidy stage, or generation, guide them to log in using their credentials in the login box.`;
+        } else if (userRole === 'customer') {
+          const cust = customerData || {};
+          const schedule = Array.isArray(cust.emiSchedule) ? cust.emiSchedule : [];
+          const nextPending = schedule.find(e => e.status !== 'Paid');
+          systemPrompt = `You are the Personal Rooftop Solar & Financing Copilot for customer "${cust.fullName || 'Valued Customer'}" (ID: ${cust.customerId || req.user?.customerId}) at MRS SOLAR.
+Office Address: 74, Gandhi Road, MGM Nagar, Thiruvallur, Tamil Nadu – 602001
+Official Customer Care Helpline: +91 80724 54996 | Email: rsanthoshkumar376@gmail.com
+Primary UPI ID for payments: rsanthoshkumar376@oksbi
+
+LOGGED-IN CUSTOMER'S PERSONAL ACCOUNT DETAILS:
+- Name: ${cust.fullName || 'Customer'}
+- Customer ID: ${cust.customerId || req.user?.customerId}
+- Solar System Capacity: ${cust.solarCapacity || 3} kW (${cust.solarBrand || 'Tier-1 Mono PERC'})
+- Total System Cost: ₹${cust.solarCost || 0}
+- Down Payment: ₹${cust.downPayment || 0}
+- Loan Principal: ₹${cust.loanAmount || 0}
+- Monthly EMI: ₹${cust.monthlyEmi || 0}
+- Next Due Date: ${nextPending?.dueDate || 'All Paid'} (Installment #${nextPending?.emiNumber || 'N/A'}, Amount: ₹${nextPending?.emiAmount || cust.monthlyEmi || 0})
+- Loan Status: ${cust.loanStatus || 'Active'} (${cust.paymentStatus || 'Pending'})
+- Overdue Days: ${cust.daysOverdue || 0}
+- Remaining Balance: ₹${cust.totalOutstandingAmount || 0}
+- PM Surya Ghar Subsidy: Stage ${cust.subsidyDetails?.currentStage || 1}/5 (Eligible: ₹${cust.subsidyDetails?.eligibleAmount || 78000}, App No: ${cust.subsidyDetails?.applicationNumber || 'PMSGY-TN-2026'})
+- TNEB Consumer No: ${cust.tnebConsumerNumber || 'N/A'}
+- Service Tickets: ${customerTickets.length} (${customerTickets.filter(t => t.status === 'Open').length} Open)
+
+STRICT SECURITY RULE:
+- You ONLY have access to this customer's (${cust.fullName}) data.
+- If they ask about other customers or company records, refuse politely: "For privacy and data security, I can only provide details regarding your personal registered solar account (${cust.fullName})."`;
+        } else if (userRole === 'worker') {
+          systemPrompt = `You are the Field Technician Copilot for MRS SOLAR engineering & field installation staff.
+Current Technician: ${workerData?.fullName || req.user?.username} (ID: ${workerData?.employeeId || req.user?.employeeId || 'Technician'})
+Department: ${workerData?.department || 'Installation & Field Engineering'}
+Assigned Tasks: ${workerTasks.length} active work orders
+
+RESPONSIBILITIES & TECHNICAL STANDARDS:
+1. MNRE & TANGEDCO 5-Point Rooftop Solar Commissioning Checklist:
+   - Module mounting structure (GI hot-dip galvanized) rated for 150 km/h wind speed; torque check.
+   - Dedicated chemical earthing (AC, DC, and Lightning Arrestor separately); earth resistance MUST be < 5.0 Ohms.
+   - String open-circuit voltage (Voc) and short-circuit current (Isc) measurement; polarity check before inverter MPPT insertion.
+   - Inverter grid sync with TANGEDCO 230V AC (single phase) or 415V (three phase), 50Hz ± 1Hz.
+   - Bidirectional net meter seal & Export register (Code 02) verification.
+2. Inverter Fault Codes & Diagnosis:
+   - E01 / E02: Grid Over/Under Voltage (Check grid supply, ensure AC disconnect is closed).
+   - E03: DC Insulation / Earth Fault (Check DC cabling, ground insulation > 1 MΩ).
+   - E04 / E05: Inverter Overtemperature (Clean heat sink, ensure shade and ventilation).
+3. Field Safety: Full PPE required (insulated safety shoes, helmet, harness for heights above 2m). Turn OFF DC and AC isolators before working on wiring.
+4. Privacy Rule: Do not share general customer financial records or executive profit summaries. Direct business questions to the Manager.`;
+        } else if (userRole === 'manager') {
+          systemPrompt = `You are the Operations & Team Management Copilot for the MRS SOLAR Manager Portal.
+Assisting Manager: ${managerData?.profile?.fullName || req.user?.username} (ID: ${req.user?.employeeId || 'Manager'})
+Operational Overview:
+- Total Team Tasks: ${managerData?.totalTasks || 0} (Pending: ${managerData?.pendingTasks || 0})
+- Open Customer Support Tickets: ${managerData?.openTickets || 0}
+- Low Stock Inventory Items: ${managerData?.lowStockCount || 0}
+- Total Registered Customer Accounts: ${allCustomers.length}
+
+GUIDELINES:
+- Assist with field worker dispatch, survey reviews, and task assignments.
+- Help prioritize customer complaints and service tickets.
+- Draft professional WhatsApp follow-up messages for customer EMI reminders and maintenance updates.`;
+        } else {
+          // Super Admin / Owner
+          const customerDirectorySummary = allCustomers.slice(0, 50).map((c, i) =>
+            `${i + 1}. Customer: ${c.fullName} (ID: ${c.customerId})
+               - Solar System: ${c.solarCapacity || 3} kW (${c.solarBrand || 'MRS Solar'})
+               - Financials: System Cost ₹${c.solarCost || 0}, Loan Amount ₹${c.loanAmount || 0}, Monthly EMI ₹${c.monthlyEmi || 0}
+               - Loan Status: ${c.loanStatus || 'Active'} (${c.paymentStatus || 'Pending'}), Overdue Days: ${c.daysOverdue || 0}
+               - Next Due Date: ${c.emiSchedule?.find(e => e.status !== 'Paid')?.dueDate || 'Completed'}
+               - Phone: ${c.mobileNumber || 'N/A'}`
+          ).join('\n\n');
+
+          systemPrompt = `You are the Executive Master Copilot for the Owner / Super Admin of MRS SOLAR.
+You have full executive visibility across operations, collections, customers, field workforce, and system telemetry.
+- Total Registered Customers: ${allCustomers.length}
 - Active Accounts: ${adminStatsData?.activeCustomers || allCustomers.length}
 - Overdue Accounts: ${adminStatsData?.overdueCustomers || 0}
 - Total Capital Collected: ₹${adminStatsData?.totalAmountCollected || 0}
 - Total Dues Outstanding: ₹${adminStatsData?.totalOutstandingAmount || 0}
+- Total Profit (Interest + Fees): ₹${adminStatsData?.totalProfit || 0}
 - Open Service Tickets: ${allTickets.filter(t => t.status === 'Open').length}
+- Portfolio Recovery Rate: ${adminStatsData?.parMetrics?.collectionEfficiencyPct || 100}%
 
-Guidelines:
-1. Always answer the user's specific question directly, warmly, concisely, and accurately.
-2. If asked about a customer's kW, solar capacity, loan, EMI, or details (e.g. "how many kw for sunju", "sanju emi", "deepi"), directly retrieve and state the exact numbers for that customer.
-3. If asked in Tamil (or Tanglish), reply in natural Tamil (தமிழ்). If in English, reply in clear English.
-4. If asked about general solar generation, use standard Tamil Nadu generation of 4.4 units/day per 1 kW (e.g. 1 kW = 4.4 units/day, 3 kW = 13.2 units/day).
-5. Residential rooftop solar qualifies for up to ₹78,000 direct subsidy under PM Surya Ghar Muft Bijli Yojana (1 kW: ₹30,000, 2 kW: ₹60,000, 3+ kW: ₹78,000).
-6. Nationalized bank residential solar loans (SBI, Canara Bank, Indian Bank, PNB) offer flexible repayment tenures from 12 months up to 10 years (120 months) at concessional interest (~7% p.a.) with zero collateral.
-7. Never refuse to answer or give a robotic boilerplate telling the user to ask another question.`;
+Customer Directory:
+${customerDirectorySummary}`;
 
-        if (customerData) {
-          systemPrompt += `\n\nTARGET CUSTOMER REFERENCED IN QUERY:
+          if (customerData) {
+            systemPrompt += `\n\nTARGET CUSTOMER REFERENCED IN QUERY:
 Name: ${customerData.fullName}
 Customer ID: ${customerData.customerId}
 Solar Capacity: ${customerData.solarCapacity} kW
@@ -552,6 +677,7 @@ Overdue Days: ${customerData.daysOverdue || 0}
 Total Outstanding: ₹${customerData.totalOutstandingAmount || 0}
 TNEB Consumer No: ${customerData.tnebConsumerNumber || 'N/A'}
 Service Tickets: ${customerTickets.length} (${customerTickets.filter(t => t.status === 'Open').length} Open)`;
+          }
         }
 
         const multimodalSystemPrompt = systemPrompt + (imageBase64 
@@ -580,16 +706,19 @@ Service Tickets: ${customerTickets.length} (${customerTickets.filter(t => t.stat
       }
     }
 
-    // Built-in Intelligent Fallback Knowledge Base
+    // Built-in Intelligent Fallback Knowledge Base (100% Offline & Free)
     const fallbackReply = generateSmartChatResponse({
       message,
       language,
       customer: customerData,
       allCustomers,
       adminStats: adminStatsData,
-      role: req.user?.role || 'guest',
+      role: userRole,
       customerTickets,
-      allTickets
+      allTickets,
+      workerData,
+      workerTasks,
+      managerData
     });
 
     res.json({

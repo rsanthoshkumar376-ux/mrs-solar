@@ -11,7 +11,7 @@ import {
   Eye, RefreshCw, MessageSquare, Sun, Zap, Building, Sparkles, KeyRound,
   Headphones, Star, MessageSquareShare, MessageCircle, AlertTriangle, ShieldCheck,
   ChevronDown, ChevronUp, User, Phone, Mail, MapPin, Copy,
-  BarChart3, Briefcase, History, UserPlus, Boxes, Package
+  BarChart3, Briefcase, History, UserPlus, Boxes, Package, Gift, DollarSign
 } from 'lucide-react';
 import { getSocket, joinTicketRoom, leaveTicketRoom } from '../../utils/socket.js';
 import ManagerCustomerManager from './ManagerCustomerManager.jsx';
@@ -73,6 +73,10 @@ export default function ManagerDashboard() {
   const [attendance, setAttendance] = useState([]);
   const [leaves, setLeaves] = useState([]);
   const [leads, setLeads] = useState([]);
+  const [referrals, setReferrals] = useState([]);
+  const [referralActionLoading, setReferralActionLoading] = useState(false);
+  const [rejectReferralModal, setRejectReferralModal] = useState(null);
+  const [rejectReferralReason, setRejectReferralReason] = useState('');
 
   // Manager Overview Stats
   const [managerStats, setManagerStats] = useState({
@@ -137,13 +141,14 @@ export default function ManagerDashboard() {
   const fetchDashboardData = async () => {
     try {
       setLoading(true);
-      const [empRes, taskRes, tgtRes, attRes, leaveRes, leadRes, supportRes, managerStatsRes] = await Promise.all([
+      const [empRes, taskRes, tgtRes, attRes, leaveRes, leadRes, refRes, supportRes, managerStatsRes] = await Promise.all([
         api.get('/workforce/employees').catch(() => ({ data: { employees: [] } })),
         api.get('/workforce/tasks').catch(() => ({ data: { tasks: [] } })),
         api.get('/workforce/targets').catch(() => ({ data: { targets: [] } })),
         api.get('/workforce/attendance').catch(() => ({ data: { attendance: [] } })),
         api.get('/workforce/leaves').catch(() => ({ data: { leaves: [] } })),
         api.get('/leads').catch(() => ({ data: [] })),
+        api.get('/referrals/all').catch(() => ({ data: [] })),
         api.get('/support/manager/tickets').catch(() => ({ data: { tickets: [] } })),
         api.get('/manager/stats').catch(() => ({ data: null }))
       ]);
@@ -167,6 +172,8 @@ export default function ManagerDashboard() {
       setAttendance(attList);
       setLeaves(leaveList);
       setLeads(leadList);
+      const rawRefs = refRes.data;
+      setReferrals(Array.isArray(rawRefs) ? rawRefs : (rawRefs?.referrals || []));
       setSupportTickets(ticketList);
       
       if (myWorkers.length > 0 && !newTaskForm.assigneeId) {
@@ -338,6 +345,44 @@ export default function ManagerDashboard() {
       setTimeout(() => setSuccessMsg(''), 3000);
     } catch (err) {
       alert('Failed to return session to AI');
+    }
+  };
+
+  const handleConfirmReferral = async (refId) => {
+    try {
+      setReferralActionLoading(true);
+      const res = await api.post(/referrals//confirm);
+      setSuccessMsg(res.data?.message || 'Referral confirmed! Progressive EMI discount credited to customer.');
+      setTimeout(() => setSuccessMsg(''), 5000);
+      const freshRefs = await api.get('/referrals/all');
+      setReferrals(Array.isArray(freshRefs.data) ? freshRefs.data : (freshRefs.data?.referrals || []));
+    } catch (err) {
+      setErrorMsg(err.response?.data?.message || 'Failed to confirm referral');
+      setTimeout(() => setErrorMsg(''), 5000);
+    } finally {
+      setReferralActionLoading(false);
+    }
+  };
+
+  const handleRejectReferralSubmit = async () => {
+    if (!rejectReferralModal) return;
+    try {
+      setReferralActionLoading(true);
+      const id = rejectReferralModal._id || rejectReferralModal.referralId;
+      const res = await api.post(/referrals//reject, {
+        reason: rejectReferralReason || 'Site survey not feasible or customer declined'
+      });
+      setSuccessMsg(res.data?.message || 'Referral rejected.');
+      setTimeout(() => setSuccessMsg(''), 5000);
+      setRejectReferralModal(null);
+      setRejectReferralReason('');
+      const freshRefs = await api.get('/referrals/all');
+      setReferrals(Array.isArray(freshRefs.data) ? freshRefs.data : (freshRefs.data?.referrals || []));
+    } catch (err) {
+      setErrorMsg(err.response?.data?.message || 'Failed to reject referral');
+      setTimeout(() => setErrorMsg(''), 5000);
+    } finally {
+      setReferralActionLoading(false);
     }
   };
 
@@ -631,7 +676,8 @@ export default function ManagerDashboard() {
           { id: 'support', label: isTa ? 'வாடிக்கையாளர் நேரடி உதவி' : 'Customer Live Support', icon: Headphones, badge: openSupportCount, isHighlight: true },
           { id: 'whatsapp', label: isTa ? 'வாட்ஸ்அப் ஆட்டோமேஷன்' : 'WhatsApp Engine', icon: MessageCircle },
           { id: 'inventory', label: isTa ? 'சோலார் கிடங்கு இருப்பு' : 'Solar Inventory', icon: Boxes },
-          { id: 'approvals', label: isTa ? 'அனுமதிக்க வேண்டியவை' : 'Task Approvals', icon: FileCheck, badge: pendingApprovals.length },
+          { id: 'approvals', label: isTa ? 'பணி அனுமதிகள்' : 'Task Approvals', icon: FileCheck, badge: pendingApprovals.length },
+          { id: 'referrals', label: isTa ? 'பரிந்துரை அனுமதிகள்' : 'Referral Approvals', icon: Gift, badge: referrals.filter(r => r.status === 'pending_approval').length, isHighlight: referrals.some(r => r.status === 'pending_approval') },
           { id: 'assign', label: isTa ? 'பணி ஒதுக்கீடு' : 'Assign Task', icon: PlusCircle },
           { id: 'targets', label: isTa ? 'இலக்கு பகிர்வு' : 'Target Distribution', icon: Target, badge: targets.length },
           { id: 'attendance', label: isTa ? 'வருகை & விடுப்புகள்' : 'Attendance & Leaves', icon: Calendar, badge: leaves.filter(l => l.status === 'Pending').length },
@@ -1506,6 +1552,286 @@ export default function ManagerDashboard() {
                   </div>
                 </div>
               ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* REFERRAL APPROVALS TAB */}
+      {activeTab === 'referrals' && (
+        <div className="space-y-6 animate-fade-in">
+          {/* Header */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 rounded-2xl bg-gradient-to-r from-purple-900/30 via-slate-900 to-slate-900 border border-purple-500/30 shadow-lg">
+            <div className="flex items-start space-x-3.5">
+              <div className="w-12 h-12 rounded-xl bg-purple-500/20 text-purple-400 flex items-center justify-center shrink-0 border border-purple-500/30">
+                <Gift className="w-6 h-6" />
+              </div>
+              <div>
+                <div className="flex items-center space-x-2">
+                  <h2 className="text-lg font-black text-slate-900 dark:text-white">
+                    {isTa ? 'வாடிக்கையாளர் பரிந்துரை ஒப்புதல்கள் (EMI கழிவு)' : 'Customer Referral Approvals (EMI Deductions)'}
+                  </h2>
+                  <span className="px-2.5 py-0.5 rounded-full text-xs font-black bg-purple-100 dark:bg-purple-950 text-purple-800 dark:text-purple-300 border border-purple-300 dark:border-purple-700">
+                    {referrals.filter(r => r.status === 'pending_approval').length} {isTa ? 'நிலுவை' : 'Pending'}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-2xl leading-relaxed">
+                  {isTa
+                    ? 'வாடிக்கையாளர்கள் சமர்ப்பித்த பரிந்துரைகளை உறுதி செய்யவும். உறுதிசெய்ததும் அவர்களின் தற்போதைய மாத தவணையில் (1-வதுக்கு ₹1,000, 2-வதுக்கு ₹1,500, 3-வதுக்கு ₹2,000, 4-வதுக்கு ₹2,500) தானாக கழிக்கப்பட்டு மீதமுள்ள தொகை மட்டும் வசூலிக்கப்படும்.'
+                    : 'Review and confirm customer neighbor referrals. Approving directly credits the progressive reward (1st: ₹1,000, 2nd: ₹1,500, 3rd: ₹2,000, 4th+: ₹2,500) to the referring customer\'s current monthly EMI, so they only pay the remaining amount!'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center space-x-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  const fresh = await api.get('/referrals/all').catch(() => ({ data: [] }));
+                  setReferrals(Array.isArray(fresh.data) ? fresh.data : (fresh.data?.referrals || []));
+                }}
+                className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center space-x-1.5 transition-colors"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>{isTa ? 'புதுப்பிக்க' : 'Refresh'}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Quick Metrics */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="glass-premium p-4 rounded-2xl border-l-4 border-l-purple-500">
+              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">{isTa ? 'மொத்த பரிந்துரைகள்' : 'Total Referrals'}</span>
+              <p className="text-2xl font-black text-slate-900 dark:text-white mt-1">{referrals.length}</p>
+              <span className="text-[10px] text-purple-600 dark:text-purple-400 font-semibold">Customer network</span>
+            </div>
+            <div className="glass-premium p-4 rounded-2xl border-l-4 border-l-amber-500">
+              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">{isTa ? 'ஒப்புதலுக்கு உள்ளவை' : 'Pending Review'}</span>
+              <p className="text-2xl font-black text-amber-600 dark:text-amber-400 mt-1">{referrals.filter(r => r.status === 'pending_approval').length}</p>
+              <span className="text-[10px] text-amber-600 font-semibold">Awaiting Manager/Owner</span>
+            </div>
+            <div className="glass-premium p-4 rounded-2xl border-l-4 border-l-emerald-500">
+              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">{isTa ? 'உறுதியானவை' : 'Confirmed'}</span>
+              <p className="text-2xl font-black text-emerald-600 dark:text-emerald-400 mt-1">{referrals.filter(r => r.status === 'approved').length}</p>
+              <span className="text-[10px] text-emerald-600 font-semibold">EMI discounts applied</span>
+            </div>
+            <div className="glass-premium p-4 rounded-2xl border-l-4 border-l-cyan-500">
+              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">{isTa ? 'வழங்கப்பட்ட மொத்த கழிவு' : 'Total Rewards Granted'}</span>
+              <p className="text-2xl font-black text-cyan-600 dark:text-cyan-400 mt-1">
+                ₹{referrals.filter(r => r.status === 'approved').reduce((sum, r) => sum + (Number(r.rewardAmount) || 0), 0).toLocaleString('en-IN')}
+              </p>
+              <span className="text-[10px] text-cyan-600 font-semibold">Saved on solar loans</span>
+            </div>
+          </div>
+
+          {/* Pending Referrals List */}
+          <div className="space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-black text-slate-900 dark:text-white uppercase tracking-wider flex items-center space-x-2">
+                <Clock className="w-4 h-4 text-amber-500" />
+                <span>{isTa ? 'உறுதிசெய்ய வேண்டிய பரிந்துரைகள் (Pending Approvals)' : 'Pending Customer Referrals (Awaiting Confirmation)'}</span>
+              </h3>
+            </div>
+
+            {referrals.filter(r => r.status === 'pending_approval').length === 0 ? (
+              <div className="p-10 text-center bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
+                <CheckCircle2 className="w-12 h-12 text-emerald-500 mx-auto mb-2 opacity-70" />
+                <p className="text-sm font-bold text-slate-700 dark:text-slate-300">{isTa ? 'நிலுவையில் பரிந்துரைகள் ஏதுமில்லை!' : 'No pending referrals awaiting approval!'}</p>
+                <p className="text-xs text-slate-500 mt-1">{isTa ? 'வாடிக்கையாளர் புதிய பரிந்துரை செய்தவுடன் இங்கு தோன்றும்.' : 'New neighbor referrals submitted by customers will appear here immediately.'}</p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                {referrals.filter(r => r.status === 'pending_approval').map((ref) => (
+                  <div
+                    key={ref._id || ref.referralId}
+                    className="p-5 rounded-2xl bg-white dark:bg-slate-900 border-2 border-amber-400/60 dark:border-amber-500/40 shadow-lg space-y-4 hover:shadow-xl transition-all"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-black bg-purple-100 dark:bg-purple-950 text-purple-800 dark:text-purple-300 border border-purple-300 dark:border-purple-800 uppercase tracking-wider">
+                          Tier {ref.referralTier || 1} • ₹{(ref.rewardAmount || 1000).toLocaleString('en-IN')} Reward
+                        </span>
+                        <h4 className="text-base font-black text-slate-900 dark:text-white mt-1.5">
+                          {ref.referredName}
+                        </h4>
+                        <p className="text-xs text-slate-500 font-mono mt-0.5 flex items-center space-x-1.5">
+                          <Phone className="w-3 h-3 text-slate-400" />
+                          <span>+91 {ref.referredMobile}</span>
+                          <span>•</span>
+                          <MapPin className="w-3 h-3 text-slate-400" />
+                          <span>{ref.district || 'Thiruvallur'}</span>
+                        </p>
+                      </div>
+
+                      <div className="text-right">
+                        <span className="text-lg font-black text-emerald-600 dark:text-emerald-400 block">
+                          ₹{(ref.rewardAmount || 1000).toLocaleString('en-IN')}
+                        </span>
+                        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest block">
+                          {isTa ? 'EMI கழிவு' : 'EMI Waiver'}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Referrer Customer Card */}
+                    <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-[11px] font-bold text-slate-500">{isTa ? 'பரிந்துரைத்த வாடிக்கையாளர்:' : 'Referring Customer:'}</span>
+                        <span className="font-mono font-bold text-purple-600 dark:text-purple-400">ID: {ref.referrerCustomerId}</span>
+                      </div>
+                      <p className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                        {ref.referrerName} {ref.referrerMobile ? `(+91 ${ref.referrerMobile})` : ''}
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        Proposed Solar: <strong className="text-slate-700 dark:text-slate-300">{ref.systemCapacityKw || 3} kW System</strong>
+                      </p>
+                      {ref.notes && (
+                        <p className="text-[11px] text-slate-500 italic mt-1">
+                          Note: "{ref.notes}"
+                        </p>
+                      )}
+                    </div>
+
+                    {/* Action buttons */}
+                    <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800">
+                      <span className="text-[10px] text-slate-400">
+                        {ref.createdAt ? new Date(ref.createdAt).toLocaleString() : 'Just now'}
+                      </span>
+
+                      <div className="flex items-center space-x-2">
+                        <button
+                          type="button"
+                          disabled={referralActionLoading}
+                          onClick={() => {
+                            setRejectReferralModal(ref);
+                            setRejectReferralReason('');
+                          }}
+                          className="px-3 py-1.5 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-xs font-bold hover:bg-rose-100 dark:hover:bg-rose-900 transition-colors"
+                        >
+                          {isTa ? 'நிராகரிக்க' : 'Decline'}
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={referralActionLoading}
+                          onClick={() => handleConfirmReferral(ref._id || ref.referralId)}
+                          className="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-md shadow-emerald-600/20 flex items-center space-x-1.5 transition-all"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>{isTa ? `உறுதிசெய் (₹${ref.rewardAmount || 1000} EMI கழிவு)` : `Confirm & Deduct ₹${ref.rewardAmount || 1000} from EMI`}</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Confirmed Referral History */}
+          {referrals.filter(r => r.status === 'approved').length > 0 && (
+            <div className="space-y-3 pt-4 border-t border-slate-200 dark:border-slate-800">
+              <h3 className="text-sm font-black text-slate-900 dark:text-white uppercase tracking-wider flex items-center space-x-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+                <span>{isTa ? 'உறுதிசெய்யப்பட்ட பரிந்துரை வரலாறு (Confirmed Referrals)' : 'Confirmed Referral History & Applied Deductions'}</span>
+              </h3>
+
+              <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm">
+                <table className="w-full text-left text-xs text-slate-600 dark:text-slate-300">
+                  <thead className="bg-slate-50 dark:bg-slate-950 text-[10px] font-bold uppercase tracking-wider text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                    <tr>
+                      <th className="py-3 px-4">Referral ID</th>
+                      <th className="py-3 px-4">Referring Customer</th>
+                      <th className="py-3 px-4">Referred Friend/Neighbor</th>
+                      <th className="py-3 px-4">Capacity</th>
+                      <th className="py-3 px-4">Reward Amount</th>
+                      <th className="py-3 px-4">Confirmed By</th>
+                      <th className="py-3 px-4">EMI Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {referrals.filter(r => r.status === 'approved').map((ref) => (
+                      <tr key={ref._id || ref.referralId} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/40 transition-colors">
+                        <td className="py-3 px-4 font-mono font-bold text-slate-800 dark:text-slate-200">{ref.referralId}</td>
+                        <td className="py-3 px-4">
+                          <div className="font-bold text-slate-900 dark:text-white">{ref.referrerName}</div>
+                          <div className="text-[10px] text-slate-400 font-mono">{ref.referrerCustomerId}</div>
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="font-bold text-slate-900 dark:text-white">{ref.referredName}</div>
+                          <div className="text-[10px] text-slate-400 font-mono">+91 {ref.referredMobile}</div>
+                        </td>
+                        <td className="py-3 px-4 font-bold">{ref.systemCapacityKw || 3} kW</td>
+                        <td className="py-3 px-4 font-black text-emerald-600 dark:text-emerald-400">
+                          ₹{(ref.rewardAmount || 1000).toLocaleString('en-IN')}
+                        </td>
+                        <td className="py-3 px-4 text-[11px] text-slate-500">
+                          <div>{ref.approvedBy || 'Operations Team'}</div>
+                          <div className="text-[9px] text-slate-400">{ref.approvedAt ? new Date(ref.approvedAt).toLocaleDateString() : 'Confirmed'}</div>
+                        </td>
+                        <td className="py-3 px-4">
+                          {ref.appliedToEmi ? (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
+                              Applied to EMI #{ref.appliedEmiNumber || 1}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 dark:bg-purple-950 text-purple-800 dark:text-purple-300 border border-purple-300 dark:border-purple-800">
+                              Ready for Next EMI
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* Decline Referral Modal */}
+          {rejectReferralModal && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-sm animate-fade-in">
+              <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-3xl p-6 border border-slate-200 dark:border-slate-800 shadow-2xl space-y-4">
+                <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
+                  <h4 className="font-bold text-slate-900 dark:text-white text-sm flex items-center space-x-2">
+                    <AlertTriangle className="w-4 h-4 text-rose-500" />
+                    <span>Decline Referral for {rejectReferralModal.referredName}</span>
+                  </h4>
+                  <button onClick={() => setRejectReferralModal(null)} className="p-1 text-slate-400 hover:text-white">
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <p className="text-xs text-slate-500">
+                  Please enter a reason for declining this referral (e.g. site infeasible, customer backed out, duplicate):
+                </p>
+
+                <textarea
+                  rows={3}
+                  value={rejectReferralReason}
+                  onChange={(e) => setRejectReferralReason(e.target.value)}
+                  placeholder="Enter reason here..."
+                  className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-rose-500"
+                />
+
+                <div className="flex items-center justify-end space-x-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setRejectReferralModal(null)}
+                    className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-300"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={referralActionLoading}
+                    onClick={handleRejectReferralSubmit}
+                    className="px-4 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition-all"
+                  >
+                    {referralActionLoading ? 'Saving...' : 'Confirm Decline'}
+                  </button>
+                </div>
+              </div>
             </div>
           )}
         </div>

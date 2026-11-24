@@ -1,0 +1,22 @@
+[
+  {
+    "_id": "REF-1001",
+    "referralId": "REF-1001",
+    "referrerCustomerId": "SOL-1001",
+    "referrerName": "deepi",
+    "referrerMobile": "9876543210",
+    "referredName": "Kavitha R (Neighbor)",
+    "referredMobile": "9876543299",
+    "systemCapacityKw": 3,
+    "district": "Thiruvallur",
+    "referralTier": 1,
+    "rewardAmount": 1000,
+    "status": "pending_approval",
+    "appliedToEmi": false,
+    "appliedEmiNumber": null,
+    "notes": "Neighbor interested in 3 kW rooftop solar with PM Surya Ghar subsidy.",
+    "createdAt": "2026-11-24T08:00:00.000Z",
+    "approvedBy": null,
+    "approvedAt": null
+  }
+]

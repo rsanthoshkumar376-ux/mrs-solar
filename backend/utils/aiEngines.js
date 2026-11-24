@@ -110,55 +110,169 @@ export function generateSmartChatResponse({
   customer = null,
   allCustomers = [],
   adminStats = null,
-  role = 'customer',
+  role = 'public',
   customerTickets = [],
-  allTickets = []
+  allTickets = [],
+  workerData = null,
+  workerTasks = [],
+  managerData = null
 }) {
   const query = (message || '').toLowerCase().trim();
   const isTa = language === 'ta' || /[அ-ஹ]/.test(message);
+  const userRole = role || 'public';
 
-  // 1. Resolve Target Customer if query references a specific customer
-  const targetCustomer = customer || findMatchingCustomer(query, allCustomers);
+  // 1. Resolve Target Customer STRICTLY based on role permissions
+  let targetCustomer = null;
+  if (userRole === 'customer') {
+    // Customer can ONLY access their own verified account
+    targetCustomer = customer;
+  } else if (userRole === 'admin' || userRole === 'manager') {
+    // Admin and Manager have authorized directory lookup
+    targetCustomer = customer || findMatchingCustomer(query, allCustomers);
+  } else {
+    // Public / Visitor and Worker have ZERO access to private customer records
+    targetCustomer = null;
+  }
 
   // 2. GREETINGS & POLITE CONVERSATIONAL OPENERS
   if (/^(hi|hello|hey|vanakkam|வணக்கம்|namaste|good morning|good afternoon|good evening|start|hoi|welcome)$/i.test(query.replace(/[^\w\u0B80-\u0BFF]/g, ''))) {
     if (isTa) {
-      return targetCustomer
-        ? `வணக்கம் ${targetCustomer.fullName || ''}! நான் MRS SOLAR AI உதவியாளர். உங்கள் ${targetCustomer.solarCapacity || 3} kW சோலார் கட்டமைப்பு, EMI தவணை தேதி அல்லது TNEB பில் சேமிப்பு பற்றி என்ன அறிய விரும்புகிறீர்கள்?`
-        : `வணக்கம்! நான் MRS SOLAR AI உதவியாளர். வாடிக்கையாளர் சோலார் திறன் (kW), கடன் தவணை (EMI), மின் உற்பத்தி அல்லது மத்திய அரசு PM சூர்யா கர் மானியம் பற்றி என்னிடம் கேட்கலாம்.`;
+      if (userRole === 'customer' && targetCustomer) {
+        return `வணக்கம் ${targetCustomer.fullName || ''}! நான் உங்கள் தனிப்பட்ட MRS SOLAR AI உதவியாளர். உங்கள் ${targetCustomer.solarCapacity || 3} kW சோலார் கட்டமைப்பு, EMI தவணை தேதி அல்லது TNEB பில் சேமிப்பு பற்றி என்ன அறிய விரும்புகிறீர்கள்?`;
+      }
+      if (userRole === 'worker') {
+        return `வணக்கம் ${workerData?.fullName || 'களப்பணியாளரே'}! நான் உங்கள் களப் பொறியியல் AI Copilot. 5-புள்ளி நெட்-மீட்டர் கமிஷனிங், எர்த்திங் சோதனை (< 5Ω) அல்லது இன்வெர்ட்டர் பழுது குறியீடுகள் (E01-E04) பற்றி என்னிடம் கேட்கலாம்.`;
+      }
+      if (userRole === 'manager') {
+        return `வணக்கம் ${managerData?.profile?.fullName || 'குழு மேலாளரே'}! நான் உங்கள் செயல்பாட்டு AI Copilot. களப்பணியாளர் பணிகள், திறந்த வாடிக்கையாளர் புகார்கள் அல்லது உபகரண இருப்பு நிலை குறித்து கேட்கலாம்.`;
+      }
+      if (userRole === 'admin') {
+        return `வணக்கம் தலைவர் அவர்களே! நான் உங்கள் நிர்வாக AI Copilot. நிறுவனத்தின் மொத்த வசூல், திட்டப் பகுப்பாய்வு அல்லது வாடிக்கையாளர் நிலவரம் குறித்து கேட்கலாம்.`;
+      }
+      return `வணக்கம்! MRS SOLAR-க்கு உங்களை வரவேற்கிறோம். நான் உங்கள் சோலார் மற்றும் மானிய வழிகாட்டி. கூரை சோலார் அமைப்புகள், PM சூர்யா கர் ₹78,000 மத்திய அரசு மானியம், குறைந்த கடன் தவணை (EMI) திட்டங்கள் அல்லது எங்கள் அலுவலக தொடர்பு விவரங்கள் குறித்து கேட்கலாம்.`;
     }
-    return targetCustomer
-      ? `Hello ${targetCustomer.fullName || 'there'}! I am your MRS SOLAR AI Copilot. How can I assist you with your ${targetCustomer.solarCapacity || 3} kW solar system, upcoming EMI installment, or power generation today?`
-      : `Hello! I am your MRS SOLAR AI Copilot. Ask me about any customer's solar capacity (e.g. "how many kw for sunju"), upcoming EMI due dates, solar power generation, or PM Surya Ghar subsidies.`;
+
+    if (userRole === 'customer' && targetCustomer) {
+      return `Hello ${targetCustomer.fullName || 'there'}! I am your Personal Solar Copilot. How can I assist you with your ${targetCustomer.solarCapacity || 3} kW solar system, upcoming EMI installment, or power generation today?`;
+    }
+    if (userRole === 'worker') {
+      return `Hello ${workerData?.fullName || 'Field Technician'}! I am your Engineering & Safety Copilot. Ask me about the 5-point net-meter commissioning checklist, chemical earthing testing (< 5Ω), or inverter fault codes.`;
+    }
+    if (userRole === 'manager') {
+      return `Hello Manager ${managerData?.profile?.fullName || ''}! I am your Operations Copilot. Inquire about team task allocation, open support tickets, or inventory levels.`;
+    }
+    if (userRole === 'admin') {
+      return `Welcome Owner/Admin! I am your Executive AI Copilot. Ask about overall portfolio collections, overdue customer accounts, or financial metrics.`;
+    }
+    return `Hello! Welcome to MRS SOLAR. I am your 24/7 Solar & Subsidy Guide. Ask me about rooftop solar savings, PM Surya Ghar central subsidies (up to ₹78,000), bank loan EMI plans, or office contact details. If you have an account, please log in to access your personal dashboard!`;
   }
 
   // 3. APPRECIATION / ACKNOWLEDGEMENT (e.g. "thanks", "ok", "super")
   if (/^(thanks|thank you|ok|okay|super|great|good|fine|got it|understood|நன்றி|சரி|சூப்பர்)$/i.test(query.replace(/[^\w\u0B80-\u0BFF]/g, ''))) {
     return isTa
-      ? `மகிழ்ச்சி! MRS SOLAR பற்றிய வேறு ஏதேனும் விவரங்கள் அல்லது வாடிக்கையாளர் தகவல்கள் தேவைப்பட்டால் தயங்காமல் கேளுங்கள்.`
-      : `You're welcome! Feel free to ask if you need details on any customer's system, loan status, or solar power generation.`;
+      ? `மகிழ்ச்சி! MRS SOLAR பற்றிய வேறு ஏதேனும் விவரங்கள் தேவைப்பட்டால் தயங்காமல் கேளுங்கள்.`
+      : `You're welcome! Feel free to ask if you need any assistance with rooftop solar systems, subsidies, or technical questions.`;
   }
 
-  // 4. SPECIFIC CUSTOMER SOLAR CAPACITY / KW QUERY
-  // Matches "tell me how many kw for sunju", "how many kw for deepi", "sunju kw", "capacity of sanju", etc.
+  // 3b. PUBLIC PRIVACY GUARD: Block unauthenticated users from probing customer names or directories
+  if (userRole === 'public') {
+    if (
+      /(who is|profile of|account of|details for|status for|show customer|list customer|all customer|வாடிக்கையாளர்|பட்டியல்|யார்)/i.test(query) &&
+      !/(calculator|calculate|cost|price|quote|how much|kw|subsidy|emi for \d+|loan for \d+|how to pay|contact|office|address|helpline|phone)/i.test(query)
+    ) {
+      return isTa
+        ? `🔒 **வாடிக்கையாளர் தரவு பாதுகாப்பு**: தனிநபர் சோலார் கணக்குகள் மற்றும் நிதி விவரங்கள் ரகசியமாக வைக்கப்பட்டுள்ளன. உங்கள் தனிப்பட்ட கணக்கை அணுக MRS SOLAR வாடிக்கையாளர் அல்லது பணியாளர் கணக்கில் உள்நுழையவும்.`
+        : `🔒 **Privacy & Data Security**: Individual customer accounts, solar installations, and loan details are strictly confidential. Please sign in to your MRS SOLAR customer or staff account to access personal account details.`;
+    }
+  }
+
+  // 4. AFFORDABLE SOLAR LOAN & EMI CALCULATIONS (Public & General queries)
+  // Matches "tell me about the emi for 1000", "emi for 1000", "emi for 1500", "solar loan", "emi options", etc.
+  if (
+    /(?:emi|loan|monthly|installment|தவணை|கடன்)\s*(?:for|of|amount)?\s*(?:rs\.?|inr|₹)?\s*(\d{3,6})/i.test(query) ||
+    /(?:tell me about the emi|tell me about emi|how does emi work|solar loan emi|loan options|emi plans|குறைந்த தவணை|மாத தவணை)/i.test(query)
+  ) {
+    if (!targetCustomer || userRole === 'public') {
+      const emiMatch = query.match(/(?:for|of|amount|₹|rs\.?)\s*(\d{3,6})/i);
+      const targetBudget = emiMatch ? parseInt(emiMatch[1], 10) : 1000;
+
+      if (isTa) {
+        return `☀️ **குறைந்த மாதாந்திர தவணையில் (EMI) கூரை சோலார் அமைக்கும் திட்டம்**:
+
+நீங்கள் குறிப்பிட்ட மாதத் தவணை: **~₹${targetBudget.toLocaleString('en-IN')} / மாதம்**
+
+💡 **மத்திய அரசு PM சூர்யா கர் மானியம் கழித்த பின் உத்தேச EMI மற்றும் EB சேமிப்பு விவரங்கள்**:
+• **1 kW கூரை சோலார்**:
+  - மொத்த திட்ட மதிப்பு: ~₹70,000
+  - PM சூர்யா கர் நேரடி மத்திய மானியம்: **-₹30,000**
+  - **நிகர கடன் தொகை: ~₹40,000**
+  - **மாதாந்திர தவணை (EMI)**: **~₹1,200/மாதம்** (36 மாத கடன் @ ~7% p.a.)
+  - மாதாந்திர EB பில் சேமிப்பு: **~₹800 - ₹1,000 / மாதம்**
+
+• **2 kW கூரை சோலார்**:
+  - மொத்த திட்ட மதிப்பு: ~₹1,35,000
+  - PM சூர்யா கர் நேரடி மத்திய மானியம்: **-₹60,000**
+  - **நிகர கடன் தொகை: ~₹75,000**
+  - **மாதாந்திர தவணை (EMI)**: **~₹1,480/மாதம்** (60 மாத கடன் @ ~7% p.a.)
+  - மாதாந்திர EB பில் சேமிப்பு: **~₹1,700 - ₹2,000 / மாதம்**
+
+• **3 kW கூரை சோலார் (வீடுகளுக்கு மிகவும் பரிந்துரைக்கப்படுவது)**:
+  - மொத்த திட்ட மதிப்பு: ~₹1,95,000
+  - PM சூர்யா கர் அதிகபட்ச மத்திய மானியம்: **-₹78,000**
+  - **நிகர கடன் தொகை: ~₹1,17,000**
+  - **மாதாந்திர தவணை (EMI)**: **~₹1,750/மாதம்** (7 ஆண்டுகள்) அல்லது **~₹1,350/மாதம்** (10 ஆண்டுகள்)
+  - மாதாந்திர EB பில் சேமிப்பு: **~₹2,500 - ₹3,500 / மாதம்**
+
+🏦 **தேசியமயமாக்கப்பட்ட வங்கி சோலார் கடன் சிறப்பம்சங்கள்**:
+1. **எந்தவித அடமானமும் தேவையில்லை (Zero Collateral)**.
+2. **குறைந்த வட்டி விகிதம்**: SBI, Canara Bank, Indian Bank, PNB மூலம் ~7% p.a.
+3. **சோலார் தானாகவே செலவை ஈடுசெய்கிறது**: சோலார் மூலம் மிச்சமாகும் மின்சாரக் கட்டணம் மாதாந்திர EMI தொகையை விட அதிகம் என்பதால் உங்கள் பாக்கெட்டிலிருந்து கூடுதல் செலவு இல்லை!
+
+ஏற்கனவே வாடிக்கையாளராக இருந்தால் உங்கள் குறிப்பிட்ட தவணையை அறிய உள்நுழையவும். புதிய சோலார் நிறுவ எங்களை அழைக்கவும்: 📞 **+91 80724 54996**.`;
+      }
+
+      return `☀️ **Affordable Rooftop Solar Financing & EMI Breakdown**:
+
+Based on an affordable target budget of **~₹${targetBudget.toLocaleString('en-IN')} / month**:
+
+💡 **System Sizes, PM Surya Ghar Subsidies & Monthly EMI**:
+• **1 kW Rooftop Solar**:
+  - Turnkey EPC Cost: ~₹70,000
+  - PM Surya Ghar Direct Central Subsidy: **-₹30,000**
+  - **Net Financed Amount: ~₹40,000**
+  - **Monthly EMI**: **~₹1,200 / month** (36-month tenure @ ~7% p.a.)
+  - Monthly TNEB Bill Savings: ~₹800 – ₹1,000 / month
+
+• **2 kW Rooftop Solar**:
+  - Turnkey EPC Cost: ~₹1,35,000
+  - PM Surya Ghar Direct Central Subsidy: **-₹60,000**
+  - **Net Financed Amount: ~₹75,000**
+  - **Monthly EMI**: **~₹1,480 / month** (60-month tenure @ ~7% p.a.)
+  - Monthly TNEB Bill Savings: ~₹1,700 – ₹2,000 / month
+
+• **3 kW Rooftop Solar (Recommended for Most Homes)**:
+  - Turnkey EPC Cost: ~₹1,95,000
+  - PM Surya Ghar Maximum Direct Subsidy: **-₹78,000**
+  - **Net Financed Amount: ~₹1,17,000**
+  - **Monthly EMI**: **~₹1,750 / month** (7-year tenure) or **~₹1,350 / month** (10-year tenure)
+  - Monthly TNEB Bill Savings: **~₹2,500 – ₹3,500 / month**
+
+🏦 **Nationalized Bank Solar Loan Benefits**:
+1. **Zero Collateral Required**: Fast approval with basic KYC and domestic electricity service card.
+2. **Concessional Interest**: Special ~7% p.a. green solar rate from nationalized banks (SBI, Canara, Indian Bank, PNB).
+3. **The System Pays for Itself**: Your monthly TNEB electricity bill savings exceed the monthly loan EMI!
+
+Existing customers, please sign in via the portal to view your active EMI schedule. For new installations, contact us at 📞 **+91 80724 54996**.`;
+    }
+  }
+
+  // 5. SPECIFIC CUSTOMER SOLAR CAPACITY / KW QUERY (Authorized session only)
   if (targetCustomer && /\b(kw|kwh|kilowatt|capacity|solar size|system size|how many kw|how much kw|solar capacity|பேனல் அளவு|திறன்|எத்தனை கிலோவாட்|எவ்வளவு kw)\b/i.test(query)) {
     const cap = Number(targetCustomer.solarCapacity) || 3;
     const dailyEst = (cap * 4.4).toFixed(1);
     const monthlyEst = Math.round(cap * 4.4 * 30);
     const annualEst = Math.round(cap * 4.4 * 365);
     const monthlySavings = Math.round(monthlyEst * 6.5);
-
-    const relatedNoteTa = (targetCustomer.customerId === 'SOL-1003' && allCustomers.some(c => c.customerId === 'SOL-1002'))
-      ? '\n\n*(குறிப்பு: நீங்கள் **Santhosh Kumar r** (ID: SOL-1002) பற்றி கேட்கிறீர்கள் என்றால், அவர்களின் சோலார் திறன் **3 kW** ஆகும்).*'
-      : (targetCustomer.customerId === 'SOL-1002' && allCustomers.some(c => c.customerId === 'SOL-1003'))
-      ? '\n\n*(குறிப்பு: நீங்கள் **Sanju** (ID: SOL-1003) பற்றி கேட்கிறீர்கள் என்றால், அவர்களின் சோலார் திறன் **1 kW** ஆகும்).*'
-      : '';
-
-    const relatedNoteEn = (targetCustomer.customerId === 'SOL-1003' && allCustomers.some(c => c.customerId === 'SOL-1002'))
-      ? '\n\n*(Note: If you were referring to **Santhosh Kumar r** (ID: SOL-1002), their system capacity is **3 kW**).*'
-      : (targetCustomer.customerId === 'SOL-1002' && allCustomers.some(c => c.customerId === 'SOL-1003'))
-      ? '\n\n*(Note: If you were referring to **Sanju** (ID: SOL-1003), their system capacity is **1 kW**).*'
-      : '';
 
     if (isTa) {
       return `**${targetCustomer.fullName}** (வாடிக்கையாளர் எண்: **${targetCustomer.customerId}**) அவர்களின் சோலார் கட்டமைப்பு **${cap} kW** திறன் கொண்டது.
@@ -174,7 +288,7 @@ export function generateSmartChatResponse({
 • **சோலார் மொத்த செலவு**: ₹${Number(targetCustomer.solarCost || 0).toLocaleString('en-IN')}
 • **முன்பணம்**: ₹${Number(targetCustomer.downPayment || 0).toLocaleString('en-IN')} | **கடன் தொகை**: ₹${Number(targetCustomer.loanAmount || 0).toLocaleString('en-IN')}
 • **மாதாந்திர தவணை (EMI)**: ₹${Number(targetCustomer.monthlyEmi || 0).toLocaleString('en-IN')} / மாதம்
-• **கடன் நிலை**: ${targetCustomer.loanStatus === 'Active' ? 'செயலில் உள்ளது (Active)' : targetCustomer.loanStatus}${relatedNoteTa}`;
+• **கடன் நிலை**: ${targetCustomer.loanStatus === 'Active' ? 'செயலில் உள்ளது (Active)' : targetCustomer.loanStatus}`;
     }
 
     return `**${targetCustomer.fullName}** (Customer ID: **${targetCustomer.customerId}**) has a **${cap} kW** Rooftop Solar System.
@@ -190,11 +304,10 @@ export function generateSmartChatResponse({
 • **Total Solar System Cost**: ₹${Number(targetCustomer.solarCost || 0).toLocaleString('en-IN')}
 • **Down Payment**: ₹${Number(targetCustomer.downPayment || 0).toLocaleString('en-IN')} | **Loan Principal**: ₹${Number(targetCustomer.loanAmount || 0).toLocaleString('en-IN')}
 • **Monthly EMI**: ₹${Number(targetCustomer.monthlyEmi || 0).toLocaleString('en-IN')} / month
-• **Loan Status**: ${targetCustomer.loanStatus || 'Active'} (${targetCustomer.paymentStatus || 'Pending'})${relatedNoteEn}`;
+• **Loan Status**: ${targetCustomer.loanStatus || 'Active'} (${targetCustomer.paymentStatus || 'Pending'})`;
   }
 
-  // 5. SPECIFIC CUSTOMER EMI, LOAN & DUE DATE QUERY
-  // Matches "when is emi due for sunju", "sanju emi", "deepi pending emi", "due date of sanju", etc.
+  // 6. SPECIFIC CUSTOMER EMI, LOAN & DUE DATE QUERY (Authorized session only)
   if (targetCustomer && /(emi|due|payment|installment|loan|balance|outstanding|late fee|penalty|loan status|தவணை|கடன்|நிலுவை|கடைசி தேதி)/i.test(query) && !/(subsidy|pm surya|surya ghar|surya|மானியம்)/i.test(query)) {
     const schedule = Array.isArray(targetCustomer.emiSchedule) ? targetCustomer.emiSchedule : [];
     const nextPending = schedule.find(e => e.status !== 'Paid');
@@ -226,7 +339,7 @@ export function generateSmartChatResponse({
 📱 **Registered Mobile**: ${targetCustomer.mobileNumber || 'N/A'}`;
   }
 
-  // 6. SPECIFIC CUSTOMER PROFILE / DETAILS / CONTACT QUERY
+  // 7. SPECIFIC CUSTOMER PROFILE / DETAILS / CONTACT QUERY (Authorized session only)
   if (targetCustomer && (
     /(detail|details|info|information|profile|who is|tell me about|contact|address|phone|mobile|tneb|விவரம்|யார்|முகவரி)/i.test(query) ||
     new RegExp(`\\b${targetCustomer.fullName}\\b`, 'i').test(query)
@@ -254,48 +367,55 @@ export function generateSmartChatResponse({
 • **Loan Status**: ${targetCustomer.loanStatus || 'Active'} (${targetCustomer.paymentStatus || 'Pending'})`;
   }
 
-  // 7. DIRECTORY / LIST ALL CUSTOMERS QUERY
+  // 8. DIRECTORY / LIST ALL CUSTOMERS QUERY (Strictly RBAC Restricted)
   if (/(all customer|list customer|how many customer|show customer|customers list|வாடிக்கையாளர் பட்டியல்|எத்தனை வாடிக்கையாளர்கள்|வாடிக்கையாளர்கள்)/i.test(query)) {
-    const list = Array.isArray(allCustomers) && allCustomers.length > 0 ? allCustomers : (targetCustomer ? [targetCustomer] : []);
-    if (list.length > 0) {
-      if (isTa) {
-        return `MRS SOLAR பதிவு செய்யப்பட்ட **${list.length} வாடிக்கையாளர்கள்**:
+    if (userRole === 'admin' || userRole === 'manager') {
+      const list = Array.isArray(allCustomers) && allCustomers.length > 0 ? allCustomers : [];
+      if (list.length > 0) {
+        if (isTa) {
+          return `MRS SOLAR பதிவு செய்யப்பட்ட **${list.length} வாடிக்கையாளர்கள்**:
 
-${list.map((c, i) => `${i + 1}. **${c.fullName}** (எண்: **${c.customerId}**)
+${list.slice(0, 25).map((c, i) => `${i + 1}. **${c.fullName}** (எண்: **${c.customerId}**)
    • சோலார் திறன்: **${c.solarCapacity || 3} kW**
    • கடன் தொகை: ₹${Number(c.loanAmount || 0).toLocaleString('en-IN')} | EMI: ₹${Number(c.monthlyEmi || 0).toLocaleString('en-IN')}/மாதம்
    • தொலைபேசி: ${c.mobileNumber || 'N/A'} | நிலை: ${c.loanStatus || 'Active'}`).join('\n\n')}`;
-      }
+        }
 
-      return `MRS SOLAR currently manages **${list.length} registered customer accounts**:
+        return `MRS SOLAR currently manages **${list.length} registered customer accounts**:
 
-${list.map((c, i) => `${i + 1}. **${c.fullName}** (ID: **${c.customerId}**)
+${list.slice(0, 25).map((c, i) => `${i + 1}. **${c.fullName}** (ID: **${c.customerId}**)
    • **Solar Capacity**: **${c.solarCapacity || 3} kW** (${c.solarBrand || 'MRS Solar'})
    • **Loan Amount**: ₹${Number(c.loanAmount || 0).toLocaleString('en-IN')} | **EMI**: ₹${Number(c.monthlyEmi || 0).toLocaleString('en-IN')} / month
    • **Phone**: ${c.mobileNumber || 'N/A'} | **Status**: ${c.loanStatus || 'Active'} (${c.paymentStatus || 'Pending'})`).join('\n\n')}`;
+      }
+    } else if (userRole === 'customer') {
+      return isTa
+        ? `🔒 தரவு பாதுகாப்பு விதிமுறைகளின்படி, உங்கள் சொந்த சோலார் கணக்கு (${customer?.fullName || ''}) விவரங்களை மட்டுமே பார்க்க முடியும்.`
+        : `🔒 For privacy and data security, I can only provide details for your personal registered solar account (${customer?.fullName || 'your account'}).`;
+    } else {
+      return isTa
+        ? `🔒 வாடிக்கையாளர் தரவு பாதுகாப்பு மற்றும் ரகசியத்தன்மை காரணமாக தனிநபர் கணக்கு விவரங்கள் பாதுகாக்கப்பட்டுள்ளன. தயவுசெய்து உங்கள் கணக்கில் உள்நுழையவும்.`
+        : `🔒 For privacy and data security, individual customer accounts and financing records are confidential. Please sign in to your MRS SOLAR customer or staff account.`;
     }
   }
 
-  // 8. UNKNOWN CUSTOMER NAME QUERY (If user asked "for [name]" or "of [name]" but not found in DB)
-  const unknownNameMatch = query.match(/(?:for|of|about)\s+([a-zA-Z\u0B80-\u0BFF]{3,15})/i);
+  // 9. UNKNOWN CUSTOMER LOOKUP (Strictly RBAC Restricted - Zero data leakage)
+  const unknownNameMatch = query.match(/(?:who is|profile of|account of|details for|status for)\s+([a-zA-Z\u0B80-\u0BFF]{3,15})/i);
   if (unknownNameMatch && !targetCustomer) {
     const attemptedName = unknownNameMatch[1];
-    const registeredNames = (allCustomers || []).map(c => `• **${c.fullName}** (ID: ${c.customerId}) – ${c.solarCapacity || 3} kW System`).join('\n');
-    if (isTa) {
-      return `மன்னிக்கவும், எங்கள் தரவுத்தளத்தில் **"${attemptedName}"** என்ற பெயரில் வாடிக்கையாளர் பதிவு எதுவும் கிடைக்கவில்லை.
-
-தற்போது பதிவு செய்யப்பட்டுள்ள வாடிக்கையாளர்கள்:
-${registeredNames || '• Santhosh Kumar r (SOL-1002) – 3 kW\n• deepi (SOL-1001) – 1 kW'}
-
-தயவுசெய்து எழுத்துப்பிழையை சரிபார்க்கவும் அல்லது மேலே உள்ள வாடிக்கையாளர் பற்றி கேட்கவும்.`;
+    if (userRole === 'admin') {
+      return isTa
+        ? `மன்னிக்கவும், எங்கள் தரவுத்தளத்தில் **"${attemptedName}"** என்ற பெயரில் வாடிக்கையாளர் பதிவு எதுவும் கிடைக்கவில்லை. தயவுசெய்து எழுத்துப்பிழையை சரிபார்க்கவும் அல்லது நிர்வாக டாஷ்போர்டில் உள்ள வாடிக்கையாளர் பட்டியலை பார்க்கவும்.`
+        : `I searched our records, but could not find an account matching **"${attemptedName}"**. Please verify the spelling or check the Customer Directory in your Owner Portal.`;
     }
-
-    return `I searched our records, but could not find a customer named **"${attemptedName}"**.
-
-Currently registered customers in MRS SOLAR:
-${registeredNames || '• **Santhosh Kumar r (Sunju)** (ID: SOL-1002) – 3 kW System\n• **deepi** (ID: SOL-1001) – 1 kW System'}
-
-Please check the spelling or ask about one of the registered customers above!`;
+    if (userRole === 'customer') {
+      return isTa
+        ? `🔒 பாதுகாப்பு காரணங்களுக்காக, உங்கள் சொந்த சோலார் கணக்கு (${customer?.fullName || ''}) விவரங்களை மட்டுமே அறிய முடியும்.`
+        : `🔒 For privacy and data protection, I can only provide information regarding your personal registered solar account (${customer?.fullName || 'your account'}).`;
+    }
+    return isTa
+      ? `🔒 வாடிக்கையாளர் தரவு பாதுகாப்பு மற்றும் ரகசியத்தன்மை காரணமாக தனிநபர் கணக்கு விவரங்கள் பாதுகாக்கப்பட்டுள்ளன. உங்கள் தனிப்பட்ட கணக்கை அணுக தயவுசெய்து உள்நுழையவும்.`
+      : `🔒 For privacy and data security, individual customer accounts, solar installations, and loan details are confidential. Please sign in to your MRS SOLAR customer or staff account to access personal records.`;
   }
 
   // 9. DYNAMIC ARBITRARY KW SOLAR GENERATION CALCULATOR
@@ -713,25 +833,92 @@ For any custom project inquiries or partner programs, please contact our support
     }
   }
 
-  // 19. INTELLIGENT DIRECT CONVERSATIONAL RESPONSE
-  // Never tells the user "ask another question". Directly answers what it can!
+  // 19. ROLE-AWARE INTELLIGENT DIRECT CONVERSATIONAL RESPONSE
+  // Provides direct, tailored guidance based on who is asking
   if (isTa) {
-    return `நான் உங்கள் கேள்வியைக் கவனித்தேன். 
+    if (userRole === 'customer' && targetCustomer) {
+      return `நான் உங்கள் கேள்வியைக் கவனித்தேன்: "${query}".
+      
+உங்கள் கணக்கு விவரங்கள் (${targetCustomer.fullName}):
+• **உங்கள் சோலார் திறன்**: ${targetCustomer.solarCapacity || 3} kW
+• **மாதாந்திர தவணை (EMI)**: ₹${Number(targetCustomer.monthlyEmi || 0).toLocaleString('en-IN')}/மாதம்
+• **அடுத்த தவணை தேதி**: ${targetCustomer.emiSchedule?.find(e => e.status !== 'Paid')?.dueDate || 'செலுத்தப்பட்டுவிட்டது'}
+• **நேரடி உதவி**: மேலாளரிடம் நேரடியாக பேச கீழே உள்ள **"Connect to Manager"** பொத்தானை அழுத்தலாம்.`;
+    }
 
-MRS SOLAR அமைப்பில் உங்கள் கேள்விக்கு உதவ சில முக்கிய குறிப்புகள்:
-• **வாடிக்கையாளர் சோலார் விவரம்**: "sunju சோலார் திறன் என்ன?" அல்லது "deepi emi எவ்வளவு?" என்று கேட்கலாம்.
-• **மின் உற்பத்தி**: சராசரியாக 1 kW அமைப்பு தினசரி ~4.4 யூனிட்கள் உற்பத்தி செய்யும் (3 kW அமைப்புக்கு ~13.2 யூனிட்கள்).
-• **மத்திய மானியம்**: PM சூர்யா கர் திட்டத்தின் கீழ் 3 kW அமைப்புக்கு அதிகபட்சமாக **₹78,000** நேரடி மானியம் உண்டு.
-• **நேரடி உதவி**: உடனடி வாடிக்கையாளர் உதவிக்கு எங்களை **+91 80724 54996** என்ற எண்ணில் அழைக்கலாம்.`;
+    if (userRole === 'worker') {
+      return `களப் பொறியியல் வழிகாட்டுதல்:
+• **கமிஷனிங்**: 5-புள்ளி நெட்-மீட்டர் சரிபார்ப்பு பட்டியல் பற்றி கேட்கலாம்.
+• **எர்த்திங்**: ரசாயன எர்த்திங் எதிர்ப்பு சோதனை (< 5Ω).
+• **இன்வெர்ட்டர்**: E01 முதல் E04 வரையிலான பழுது குறியீடுகள்.
+• **பாதுகாப்பு**: கூரை வேலைகளில் பாதுகாப்பு பெல்ட் மற்றும் DC Voc சோதனை அவசியம்.`;
+    }
+
+    if (userRole === 'manager') {
+      return `செயல்பாட்டு வழிகாட்டுதல் (மேலாளர் போர்ட்டல்):
+• **களப்பணிகள்**: பணியாளர் பணி ஒதுக்கீடு நிலவரம்.
+• **புகார்கள்**: திறந்த வாடிக்கையாளர் சேவை டிக்கெட்டுகள்.
+• **இருப்பு**: சோலார் பேனல்கள் மற்றும் இன்வெர்ட்டர் இருப்பு நிலை.`;
+    }
+
+    if (userRole === 'admin') {
+      return `நிர்வாக அறிக்கை & பகுப்பாய்வு:
+• **வசூல்**: மொத்த வசூலிக்கப்பட்ட மூலதனம் மற்றும் நிலுவைத் தொகை.
+• **வாடிக்கையாளர்கள்**: பதிவு செய்யப்பட்ட வாடிக்கையாளர் கணக்குகள் ஆய்வு.
+• **செயல்பாடு**: நிறுவன லாபம் மற்றும் தணிக்கை பதிவுகள்.`;
+    }
+
+    // Public / Visitor (No login)
+    return `MRS SOLAR பொது வழிகாட்டுதல்:
+• **சோலார் மின் சேமிப்பு**: 3 kW கூரை சோலார் தினசரி ~13.2 யூனிட்கள் உற்பத்தி செய்து மாதம் ~₹2,500–₹3,000 மின் கட்டணத்தை மிச்சப்படுத்துகிறது.
+• **மத்திய அரசு மானியம்**: PM சூர்யா கர் திட்டத்தின் கீழ் அதிகபட்சமாக **₹78,000 நேரடி மானியம்** பெறலாம்.
+• **குறைந்த EMI கடன்**: வங்கிகள் மூலம் ~₹1,000 முதல் ₹1,500/மாதம் தவணையில் சோலார் அமைக்கலாம் (அடமானம் இல்லை, ~7% வட்டி).
+• **உள்நுழைவு**: ஏற்கனவே வாடிக்கையாளராக இருந்தால் உங்கள் நேரலை உற்பத்தி மற்றும் தவணை விவரங்களை அறிய உள்நுழையவும்.
+• **உதவி மையம்**: எங்களை **+91 80724 54996** என்ற எண்ணில் அழைக்கலாம்.`;
   }
 
+  // English Role-Aware Responses
+  if (userRole === 'customer' && targetCustomer) {
+    return `I have reviewed your query regarding: **"${query}"**.
+
+Quick Summary for your Account (${targetCustomer.fullName}):
+• **Solar System**: ${targetCustomer.solarCapacity || 3} kW (${targetCustomer.solarBrand || 'Tier-1 Mono PERC'})
+• **Monthly EMI**: ₹${Number(targetCustomer.monthlyEmi || 0).toLocaleString('en-IN')} / month
+• **Next Due Date**: ${targetCustomer.emiSchedule?.find(e => e.status !== 'Paid')?.dueDate || 'Fully Paid'}
+• **Assistance**: You can describe any inverter issue here or tap **"Connect to Manager"** to chat live with our support team.`;
+  }
+
+  if (userRole === 'worker') {
+    return `Field Engineering Quick Guide:
+• **Net-Meter Commissioning**: Ask for the 5-point MNRE/TANGEDCO commissioning checklist.
+• **Earthing Resistance**: Chemical earthing must measure < 5.0 Ohms.
+• **Inverter Fault Codes**: Ask about error codes E01, E02, E03 (insulation), or E04 (overheat).
+• **Field Safety**: 100% PPE required (insulated safety boots, helmet, safety harness for roof work).`;
+  }
+
+  if (userRole === 'manager') {
+    return `Operations Manager Copilot:
+• **Task Dispatch**: Check field technician work orders and site survey allocations.
+• **Support Tickets**: Review open customer complaints and dispatch technicians.
+• **Inventory Alerts**: Check panel, inverter, and chemical earthing stock levels.`;
+  }
+
+  if (userRole === 'admin') {
+    return `Executive Portfolio Overview:
+• **Collections**: Check capital collected, portfolio recovery rate, and overdue loans.
+• **Accounts**: Search specific customer installations or loan schedules.
+• **Operations**: Review technical escalations, customer ratings, and audit trails.`;
+  }
+
+  // Public / Visitor (No login)
   return `I have reviewed your query regarding: **"${query}"**.
 
-Here is what you need to know:
-• **Customer Queries**: You can ask for any customer's system size or loan directly, for example: *"tell me how many kw for sunju"* or *"what is deepi's next EMI due date"*.
-• **Solar Sizing**: In Tamil Nadu, each 1 kW produces ~4.4 units/day (~130 units/month). A standard 3 kW home system produces ~13.2 units/day and saves ~₹2,500–₹3,000/month on EB bills.
-• **Central Subsidy**: Residential installations qualify for up to **₹78,000** under the PM Surya Ghar Muft Bijli Yojana.
-• **Customer Helpline**: For direct technical or account support, please call our Thiruvallur office directly at **+91 80724 54996**.`;
+Here is what you need to know about Rooftop Solar:
+• **Solar Power & Savings**: In Tamil Nadu, each 1 kW produces ~4.4 units/day. A standard 3 kW home system produces ~13.2 units/day and saves ~₹2,500–₹3,000/month on electricity bills.
+• **Central Government Subsidy**: Rooftop solar qualifies for up to **₹78,000** direct DBT subsidy under the PM Surya Ghar Muft Bijli Yojana.
+• **Low-Cost Bank EMI**: Concessional ~7% bank loans from nationalized banks (SBI, Canara, Indian Bank) with monthly EMIs starting at ~₹1,000 to ₹1,500/month (zero collateral).
+• **Account Access**: Existing customers and staff, please sign in via the login portal to view your personal account dashboard.
+• **Contact Us**: For quotes and free site feasibility surveys, call our Thiruvallur office at **+91 80724 54996**.`;
 }
 
 /**

@@ -77,27 +77,118 @@ export default function AiChatbot() {
     const role = user?.role;
     if (lang === 'ta') {
       if (role === 'admin') {
-        return 'வணக்கம் தலைவர் அவர்களே! நான் MRS SOLAR AI. நிறுவனத்தின் மொத்த வருவாய், கள ஆய்வு புகைப்படங்கள் அல்லது பணியாளர் இலக்கு நிலவரம் குறித்து கேட்கலாம்.';
+        return 'வணக்கம் தலைவர் அவர்களே! நான் உங்கள் நிர்வாக AI Copilot. நிறுவனத்தின் மொத்த வசூல், திட்டப் பகுப்பாய்வு அல்லது வாடிக்கையாளர் நிலவரம் குறித்து கேட்கலாம்.';
       }
       if (role === 'manager') {
-        return 'வணக்கம் குழு மேலாளரே! உங்கள் களப்பணியாளர்களின் ஆய்வு புகைப்படங்கள், பணி ஒப்புதல்கள் மற்றும் சாதன சரிபார்ப்பு குறித்து கேட்கலாம்.';
+        return 'வணக்கம் குழு மேலாளரே! நான் உங்கள் செயல்பாட்டு AI Copilot. களப்பணியாளர் பணி ஒதுக்கீடுகள், வாடிக்கையாளர் புகார்கள் மற்றும் சாதன இருப்பு குறித்து கேட்கலாம்.';
       }
       if (role === 'worker') {
-        return 'வணக்கம் களப்பணியாளரே! உங்கள் சோலார் கூரை புகைப்படங்கள், இன்வெர்ட்டர் பழுது குறியீடுகள் அல்லது வயரிங் முறைகளை பதிவேற்றி சரிபார்க்கலாம்.';
+        return 'வணக்கம் களப்பணியாளரே! நான் உங்கள் களப் பொறியியல் AI Copilot. 5-புள்ளி நெட்-மீட்டர் சரிபார்ப்பு, எர்த்திங் சோதனை (< 5Ω) அல்லது இன்வெர்ட்டர் பழுது குறியீடுகள் குறித்து கேட்கலாம்.';
       }
-      return 'வணக்கம்! நான் MRS SOLAR-ன் நேரடி AI உதவியாளர். உங்கள் சோலார் கடன் தவணை (EMI), மின் உற்பத்தி, PM சூர்யா கர் மானியம் (₹78,000) அல்லது இன்வெர்ட்டர் பழுது பற்றி என்னிடம் கேட்கலாம். மேலும் மேலாளருடன் நேரடியாக பேச "Connect to Manager" பட்டனை கிளிக் செய்யலாம்.';
+      if (role === 'customer') {
+        return `வணக்கம் ${user?.name || user?.fullName || ''}! நான் உங்கள் தனிப்பட்ட சோலார் AI உதவியாளர். உங்கள் சோலார் கட்டமைப்பு, மாதாந்திர தவணை (EMI), PM சூர்யா கர் மானியம் நிலை அல்லது இன்வெர்ட்டர் பழுது பற்றி என்னிடம் கேட்கலாம்.`;
+      }
+      return 'வணக்கம்! MRS SOLAR-க்கு உங்களை வரவேற்கிறோம். நான் உங்கள் சோலார் மற்றும் மானிய வழிகாட்டி. கூரை சோலார் அமைப்புகள், PM சூர்யா கர் ₹78,000 மத்திய அரசு மானியம், குறைந்த கடன் தவணை (EMI) திட்டங்கள் அல்லது எங்கள் அலுவலக தொடர்பு விவரங்கள் குறித்து கேட்கலாம். ஏற்கனவே வாடிக்கையாளராக இருந்தால் உங்கள் கணக்கில் உள்நுழையவும்!';
     }
 
     if (role === 'admin') {
-      return 'Welcome Owner/Admin! I am MRS SOLAR AI. Inquire about collections, review AI inspection reports, or upload photos for instant diagnostics.';
+      return 'Welcome Owner/Admin! I am your Executive AI Copilot. Inquire about overall collections, review AI inspection reports, or analyze business KPIs.';
     }
     if (role === 'manager') {
-      return 'Welcome Team Manager! Ask about team task allocations, pending field inspection reviews, or check equipment specifications.';
+      return 'Welcome Team Manager! I am your Operations Copilot. Ask about team task allocations, pending customer tickets, inventory stock, or send WhatsApp updates.';
     }
     if (role === 'worker') {
-      return 'Hello Field Engineer! Upload rooftop installation photos, inverter error codes, or ask wiring and structural questions.';
+      return 'Hello Field Engineer! I am your Engineering & Safety Copilot. Ask about 5-point net-meter commissioning, chemical earthing testing (< 5Ω), inverter error codes, or upload rooftop photos.';
     }
-    return 'Hello! I am your 24/7 MRS SOLAR AI Copilot. Ask me about your upcoming EMI installment, solar power generation, PM Surya Ghar subsidies (up to ₹78,000), or upload photos for technical diagnosis. You can also connect to a human manager at any time!';
+    if (role === 'customer') {
+      return `Hello ${user?.name || user?.fullName || 'there'}! I am your Personal Solar Copilot. Ask me about your ${user?.systemCapacityKw ? `${user.systemCapacityKw} kW` : 'rooftop'} solar system, upcoming EMI installment, PM Surya Ghar subsidy tracking, or report an issue.`;
+    }
+    return 'Hello! Welcome to MRS SOLAR. I am your 24/7 Solar & Subsidy Guide. Ask me about rooftop solar savings, PM Surya Ghar central subsidies (up to ₹78,000), bank loan EMI plans, or office contact details. If you already have an account, please log in to access your personal dashboard!';
+  };
+
+  const getHeaderInfo = (role, lang) => {
+    if (role === 'admin') {
+      return {
+        title: lang === 'ta' ? 'நிர்வாக தலைமை AI Copilot' : 'Executive Master Copilot',
+        badge: 'Master AI',
+        subtitle: lang === 'ta' ? 'நிறுவன பகுப்பாய்வு • நிதி & வசூல் நிலை' : 'Executive Analytics • Revenue & Collections'
+      };
+    }
+    if (role === 'manager') {
+      return {
+        title: lang === 'ta' ? 'செயல்பாட்டு AI Copilot' : 'Operations & Team Copilot',
+        badge: 'Ops AI',
+        subtitle: lang === 'ta' ? 'பணி ஒதுக்கீடு • வாடிக்கையாளர் புகார்கள் • இருப்பு' : 'Dispatch • Tickets • Solar Inventory'
+      };
+    }
+    if (role === 'worker') {
+      return {
+        title: lang === 'ta' ? 'களப் பொறியியல் AI Copilot' : 'Technician Field Copilot',
+        badge: 'Field AI',
+        subtitle: lang === 'ta' ? 'கமிஷனிங் • எர்த்திங் • பாதுகாப்பு விதிகள்' : 'Commissioning • Earthing • Safety Guide'
+      };
+    }
+    if (role === 'customer') {
+      const name = user?.name || user?.fullName || 'My Account';
+      return {
+        title: lang === 'ta' ? `தனிப்பட்ட சோலார் AI (${name})` : `Personal Solar Copilot (${name})`,
+        badge: 'Account AI',
+        subtitle: lang === 'ta' ? 'உங்கள் சோலார் கணக்கு • மேலாளர் நேரடி இணைப்பு' : 'Personal Account • Live Support'
+      };
+    }
+    return {
+      title: lang === 'ta' ? 'சோலார் & மானிய வழிகாட்டி' : 'MRS SOLAR Solar Guide',
+      badge: 'Public AI',
+      subtitle: lang === 'ta' ? 'கூரை சோலார் • ₹78,000 மானியம் • கடன் EMI' : 'Rooftop Solar • ₹78,000 Subsidy • Loans'
+    };
+  };
+
+  const getQuickPrompts = (role) => {
+    if (role === 'admin') {
+      return [
+        { en: "Show today's financial & collection summary", ta: 'இன்றைய நிதி மற்றும் வசூல் அறிக்கை' },
+        { en: 'Portfolio collection rate & overdue accounts', ta: 'வசூல் திறன் மற்றும் நிலுவைக் கணக்குகள்' },
+        { en: 'List all open customer service tickets', ta: 'திறந்த சேவை டிக்கெட்டுகள் பட்டியல்' },
+        { en: 'Top high-capacity solar installations', ta: 'அதிக திறன் கொண்ட சோலார் கட்டமைப்புகள்' },
+        { en: 'Executive system health & audit logs', ta: 'நிறுவன தணிக்கை மற்றும் செயல்பாட்டு நிலை' }
+      ];
+    }
+    if (role === 'manager') {
+      return [
+        { en: 'Show open customer support tickets', ta: 'திறந்த வாடிக்கையாளர் புகார்களைக் காட்டு' },
+        { en: 'Field technician task allocation status', ta: 'களப்பணியாளர் பணிகளின் நிலை' },
+        { en: 'Check solar inventory stock levels', ta: 'சோலார் உபகரண இருப்பு விவரம்' },
+        { en: 'Overdue EMI follow-up WhatsApp template', ta: 'EMI தாமத வாட்ஸ்அப் செய்தி மாதிரி' },
+        { en: 'Recent customer registration summary', ta: 'சமீபத்திய வாடிக்கையாளர் சேர்க்கை விவரம்' }
+      ];
+    }
+    if (role === 'worker') {
+      return [
+        { en: '5-point net-meter commissioning checklist', ta: '5-புள்ளி நெட்-மீட்டர் கமிஷனிங் பட்டியல்' },
+        { en: 'Chemical earthing resistance testing guide (< 5Ω)', ta: 'ரசாயன எர்த்திங் சோதனை வழிகாட்டி (< 5Ω)' },
+        { en: 'Inverter fault codes & troubleshooting (E01-E04)', ta: 'இன்வெர்ட்டர் பழுது குறியீடுகள் (E01-E04)' },
+        { en: 'DC string Voc & polarity safety check', ta: 'DC ஸ்ட்ரிங் Voc மற்றும் பொலாரிட்டி சோதனை' },
+        { en: 'Solar installation safety & PPE protocols', ta: 'கூரை சோலார் பாதுகாப்பு & PPE விதிகள்' }
+      ];
+    }
+    if (role === 'customer') {
+      return [
+        { en: 'Connect me to a manager', ta: 'மேலாளரிடம் பேச வேண்டும் (Connect to Manager)', isEscalation: true },
+        { en: 'When is my next EMI due and amount?', ta: 'எனக்கு அடுத்த தவணை (EMI) எப்போது?' },
+        { en: 'What is my PM Surya Ghar subsidy status?', ta: 'என் PM சூர்யா கர் மானியம் நிலை என்ன?' },
+        { en: 'How much solar electricity generated today?', ta: 'இன்று என் சோலார் எவ்வளவு கரண்ட் தயாரித்தது?' },
+        { en: 'How to pay my EMI via Google Pay / UPI?', ta: 'Google Pay / UPI மூலம் தவணை செலுத்துவது எப்படி?' },
+        { en: 'Inverter red light is showing / not working', ta: 'இன்வெர்ட்டர் சிவப்பு விளக்கு எரிகிறது / பழுது' }
+      ];
+    }
+    // Public / Visitor (No login)
+    return [
+      { en: 'What is PM Surya Ghar ₹78,000 subsidy?', ta: 'PM சூர்யா கர் ₹78,000 மானியம் என்றால் என்ன?' },
+      { en: 'What is the monthly EMI for solar loans?', ta: 'சோலார் மாதாந்திர தவணை (EMI) எவ்வளவு?' },
+      { en: 'How much does a 3 kW solar plant cost?', ta: '3 kW சோலார் திட்டத்தின் விலை என்ன?' },
+      { en: 'How much EB bill can I save with solar?', ta: 'சோலார் மூலம் EB பில் எவ்வளவு மிச்சமாகும்?' },
+      { en: 'Office address & customer helpline', ta: 'அலுவலக முகவரி & உதவி எண்' }
+    ];
   };
 
   // Check for active ticket on mount or when chatbot opens
@@ -129,7 +220,7 @@ export default function AiChatbot() {
   useEffect(() => {
     if (isOpen) {
       checkActiveTicket();
-      if (messages.length === 0) {
+      if (messages.length === 0 || (messages.length === 1 && messages[0].role === 'assistant')) {
         setMessages([{
           role: 'assistant',
           text: getWelcomeText(chatLang),
@@ -138,7 +229,7 @@ export default function AiChatbot() {
         }]);
       }
     }
-  }, [isOpen]);
+  }, [isOpen, user?.role, user?.customerId, chatLang]);
 
   // REST Polling Fallback for seamless live chat on Vercel & serverless environments
   useEffect(() => {
@@ -335,37 +426,7 @@ export default function AiChatbot() {
     }
   };
 
-  const quickPrompts = [
-    {
-      en: 'Connect me to a manager',
-      ta: 'மேலாளரிடம் பேச வேண்டும் (Connect to Manager)',
-      isEscalation: true
-    },
-    {
-      en: 'What is my PM Surya Ghar subsidy status?',
-      ta: 'என் PM சூர்யா கர் மானியம் நிலை என்ன?'
-    },
-    {
-      en: 'When is my next EMI due and amount?',
-      ta: 'எனக்கு அடுத்த தவணை (EMI) எப்போது?'
-    },
-    {
-      en: 'Inverter red light is showing / not working',
-      ta: 'இன்வெர்ட்டர் சிவப்பு விளக்கு எரிகிறது / பழுது'
-    },
-    {
-      en: 'How much solar electricity does 3kW generate?',
-      ta: '3kW சோலார் எவ்வளவு கரண்ட் உற்பத்தி செய்யும்?'
-    },
-    {
-      en: 'How to pay my EMI via Google Pay / UPI?',
-      ta: 'Google Pay / UPI மூலம் தவணை செலுத்துவது எப்படி?'
-    },
-    {
-      en: 'Customer care helpline number & office',
-      ta: 'வாடிக்கையாளர் உதவி மையம் தொடர்பு எண்'
-    }
-  ];
+  const quickPrompts = getQuickPrompts(user?.role);
 
   const handleSend = async (textToSend = input) => {
     const query = textToSend.trim();

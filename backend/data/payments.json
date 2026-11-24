@@ -1,1 +1,44 @@
-[]
+[
+  {
+    "_id": "PAY-844923-734",
+    "createdAt": "2026-11-24T09:50:44.923Z",
+    "updatedAt": "2026-11-24T09:50:44.923Z",
+    "receiptId": "REC-844922-292",
+    "customerId": "SOL-1001",
+    "customerName": "deepi",
+    "emiNumber": 5,
+    "paymentDate": "2026-11-24",
+    "paidAmount": 35.31,
+    "baseEmiAmount": 35.31,
+    "referralDiscountApplied": 35.31,
+    "netPaidByCustomer": 0,
+    "interestPaid": 16.57,
+    "principalPaid": 18.74,
+    "lateFeePaid": 0,
+    "daysLate": 0,
+    "utrNumber": "",
+    "status": "Paid",
+    "remarks": "Test EMI payment with referral bonus verification"
+  },
+  {
+    "_id": "PAY-908779-863",
+    "createdAt": "2026-11-24T09:51:48.779Z",
+    "updatedAt": "2026-11-24T09:51:48.779Z",
+    "receiptId": "REC-908779-374",
+    "customerId": "SOL-1001",
+    "customerName": "deepi",
+    "emiNumber": 6,
+    "paymentDate": "2026-11-24",
+    "paidAmount": 35.31,
+    "baseEmiAmount": 35.31,
+    "referralDiscountApplied": 35.31,
+    "netPaidByCustomer": 0,
+    "interestPaid": 16.2,
+    "principalPaid": 19.11,
+    "lateFeePaid": 0,
+    "daysLate": 0,
+    "utrNumber": "",
+    "status": "Paid",
+    "remarks": "Test EMI payment with referral bonus verification"
+  }
+]

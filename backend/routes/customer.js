@@ -34,10 +34,48 @@ router.get('/dashboard', authenticateToken, authorizeRole(['customer']), async (
     const activeUpi = await getActiveUpiAccount();
     const solarStats = calculateSolarStats(updatedCustomer);
 
+    // Calculate Referral Rewards & Approved EMI Deduction
+    const allReferrals = (await db.find('referrals')) || [];
+    const myReferrals = allReferrals.filter(r => r.referrerCustomerId === customerId);
+    const approvedRefs = myReferrals.filter(r => r.status === 'approved');
+    const pendingRefs = myReferrals.filter(r => r.status === 'pending_approval');
+    const totalEarned = approvedRefs.reduce((sum, r) => sum + (Number(r.rewardAmount) || 0), 0);
+    const pendingReward = pendingRefs.reduce((sum, r) => sum + (Number(r.rewardAmount) || 0), 0);
+    const availableDiscount = Number(customer.referralDiscountAvailable) || 0;
+
+    let appliedDiscountToNextEmi = 0;
+    if (availableDiscount > 0 && enrichedCustomer.emiSchedule) {
+      const nextPendingIdx = enrichedCustomer.emiSchedule.findIndex(e => e.status !== 'Paid');
+      if (nextPendingIdx !== -1) {
+        const nextEmi = enrichedCustomer.emiSchedule[nextPendingIdx];
+        const baseEmi = Number(nextEmi.emiAmount) || 0;
+        const lateFee = Number(nextEmi.lateFee) || 0;
+        appliedDiscountToNextEmi = Math.min(availableDiscount, baseEmi + lateFee);
+        const netPayable = Math.max(0, (baseEmi + lateFee) - appliedDiscountToNextEmi);
+
+        enrichedCustomer.emiSchedule[nextPendingIdx] = {
+          ...nextEmi,
+          originalEmiAmount: baseEmi,
+          referralDiscountApplied: appliedDiscountToNextEmi,
+          netPayableAmount: netPayable
+        };
+        enrichedCustomer.totalOutstandingAmount = Math.max(0, (enrichedCustomer.totalOutstandingAmount || 0) - appliedDiscountToNextEmi);
+      }
+    }
+
     res.json({
       ...enrichedCustomer,
       solarStats,
-      activeUpi
+      activeUpi,
+      referralDiscountAvailable: availableDiscount,
+      activeReferralDiscount: appliedDiscountToNextEmi,
+      referralStats: {
+        totalEarned,
+        pendingReward,
+        successfulCount: approvedRefs.length,
+        inProgressCount: pendingRefs.length,
+        availableDiscount
+      }
     });
   } catch (error) {
     console.error('Customer dashboard error:', error);
