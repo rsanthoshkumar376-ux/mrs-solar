@@ -8,6 +8,8 @@ import { analyzeSolarImage, VISION_MODULE_PROMPTS, SAFETY_DISCLAIMER, callCloudV
 import { findMatchingCustomer } from '../utils/customerResolver.js';
 import { detectProblem, buildEscalationChatReply } from '../utils/problemDetector.js';
 import { getDefaultSubsidyDetails } from '../utils/subsidyHelper.js';
+import { validateBody, validateUploadedFiles } from '../middleware/validate.js';
+import { aiBase64ImageBodySchema } from '../schemas/mrsSolarSchemas.js';
 
 const router = express.Router();
 
@@ -116,7 +118,7 @@ router.post('/test-key', authenticateToken, authorizeRole(['admin']), async (req
  * 4. POST AI Smart Document & KYC Extraction (Admin Only)
  * Accepts base64 image or multipart file upload
  */
-router.post('/extract-kyc', authenticateToken, authorizeRole(['admin']), upload.single('document'), async (req, res) => {
+router.post('/extract-kyc', authenticateToken, authorizeRole(['admin']), upload.single('document'), validateUploadedFiles({ preset: 'visionImage', required: true, requiredMessage: 'Please provide a document image to scan', allowBase64Fallback: true }), validateBody(aiBase64ImageBodySchema), async (req, res) => {
   try {
     let base64Data = '';
     let mimeType = 'image/jpeg';
@@ -194,7 +196,7 @@ Only output raw JSON. If a field is not present, use an empty string.`;
  * 4b. POST AI Smart TNEB Electricity Bill Photo Scanner
  * Publicly accessible (Used on Referral Portal, Calculator & Admin Customer Onboarding)
  */
-router.post('/scan-tneb-bill', upload.single('billImage'), async (req, res) => {
+router.post('/scan-tneb-bill', upload.single('billImage'), validateUploadedFiles({ preset: 'visionImage', required: true, requiredMessage: 'Please provide a TNEB electricity bill image to scan', allowBase64Fallback: true }), validateBody(aiBase64ImageBodySchema), async (req, res) => {
   try {
     let base64Data = '';
     let mimeType = 'image/jpeg';
@@ -1000,27 +1002,27 @@ async function handleVisionAnalysis(req, res, defaultModule, defaultAnalysisType
  * 7. POST AI Image Recognition & Document Intelligence (Multimodal)
  * Endpoints for AiImageAnalyzerModal tabs and general image inspection
  */
-router.post('/analyze-eb-bill', optionalAuthenticateToken, upload.any(), (req, res) => {
+router.post('/analyze-eb-bill', optionalAuthenticateToken, upload.any(), validateUploadedFiles({ preset: 'visionImage', required: false }), validateBody(aiBase64ImageBodySchema), (req, res) => {
   return handleVisionAnalysis(req, res, 'eb_bill', 'EB_BILL');
 });
 
-router.post('/analyze-solar-panel', optionalAuthenticateToken, upload.any(), (req, res) => {
+router.post('/analyze-solar-panel', optionalAuthenticateToken, upload.any(), validateUploadedFiles({ preset: 'visionImage', required: false }), validateBody(aiBase64ImageBodySchema), (req, res) => {
   return handleVisionAnalysis(req, res, 'panel_defect', 'SOLAR_PANEL');
 });
 
-router.post('/analyze-inverter', optionalAuthenticateToken, upload.any(), (req, res) => {
+router.post('/analyze-inverter', optionalAuthenticateToken, upload.any(), validateUploadedFiles({ preset: 'visionImage', required: false }), validateBody(aiBase64ImageBodySchema), (req, res) => {
   return handleVisionAnalysis(req, res, 'inverter_error', 'INVERTER');
 });
 
-router.post('/analyze-installation', optionalAuthenticateToken, upload.any(), (req, res) => {
+router.post('/analyze-installation', optionalAuthenticateToken, upload.any(), validateUploadedFiles({ preset: 'visionImage', required: false }), validateBody(aiBase64ImageBodySchema), (req, res) => {
   return handleVisionAnalysis(req, res, 'installation_audit', 'INSTALLATION');
 });
 
-router.post('/analyze-document', optionalAuthenticateToken, upload.any(), (req, res) => {
+router.post('/analyze-document', optionalAuthenticateToken, upload.any(), validateUploadedFiles({ preset: 'visionImage', required: false }), validateBody(aiBase64ImageBodySchema), (req, res) => {
   return handleVisionAnalysis(req, res, 'warranty_doc', 'DOCUMENT');
 });
 
-router.post('/analyze-image', optionalAuthenticateToken, upload.any(), (req, res) => {
+router.post('/analyze-image', optionalAuthenticateToken, upload.any(), validateUploadedFiles({ preset: 'visionImage', required: false }), validateBody(aiBase64ImageBodySchema), (req, res) => {
   const mod = req.body?.module || 'panel_defect';
   const type = req.body?.analysisType || mod.toUpperCase();
   return handleVisionAnalysis(req, res, mod, type);

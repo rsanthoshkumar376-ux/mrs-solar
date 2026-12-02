@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import api from '../../utils/api.js';
 import { formatCurrency, formatDate } from '../../utils/format.js';
 import { 
@@ -17,7 +18,7 @@ import {
   generateWhatsAppPaymentRequest,
   OWNER_PAYMENT_PHONE
 } from '../../utils/whatsapp.js';
-import { translations, getLanguage } from '../../utils/translations.js';
+import { translations } from '../../utils/translations.js';
 
 // Lazy load heavy Leaflet map and PDF statement modal for performance
 const SolarSiteMap = React.lazy(() => import('../../components/SolarSiteMap.jsx'));
@@ -31,8 +32,11 @@ import ServiceTicketModal from '../../components/ServiceTicketModal.jsx';
 import SolarCalculatorModal from '../../components/SolarCalculatorModal.jsx';
 import AutoPayModal from '../../components/AutoPayModal.jsx';
 import AiImageUploadModal from '../../components/AiImageUploadModal.jsx';
+import { trackEvent, useFeatureFlag } from '../../utils/posthog.js';
+import { SolarKpiCard, SolarLoadingState } from '../../components/MotionPrimitives.jsx';
 
 export default function CustomerDashboard() {
+  const { t: i18t, i18n } = useTranslation();
   const navigate = useNavigate();
   const [customer, setCustomer] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -51,7 +55,7 @@ export default function CustomerDashboard() {
   const [copiedUpi, setCopiedUpi] = useState(false);
   const [copiedPaymentLink, setCopiedPaymentLink] = useState(false);
   const [launchingApp, setLaunchingApp] = useState(null);
-  const [lang, setLang] = useState(getLanguage);
+  const lang = (i18n.resolvedLanguage || i18n.language || 'en').toLowerCase().startsWith('ta') ? 'ta' : 'en';
 
   // 4 FOLDERS STATE (solar, payments, subsidy, documents)
   const [activeFolder, setActiveFolder] = useState(() => {
@@ -62,6 +66,10 @@ export default function CustomerDashboard() {
 
   const switchFolder = (folderId, shouldScroll = false) => {
     setActiveFolder(folderId);
+    trackEvent('customer_folder_switched', {
+      portal_section: 'customer',
+      folder: folderId
+    });
     const url = new URL(window.location);
     url.searchParams.set('folder', folderId);
     window.history.replaceState({}, '', url);
@@ -72,12 +80,6 @@ export default function CustomerDashboard() {
       }, 50);
     }
   };
-
-  useEffect(() => {
-    const handleLangChange = () => setLang(getLanguage());
-    window.addEventListener('language-change', handleLangChange);
-    return () => window.removeEventListener('language-change', handleLangChange);
-  }, []);
 
   const t = translations[lang] || translations.en;
   const isTa = lang === 'ta';
@@ -102,16 +104,41 @@ export default function CustomerDashboard() {
   const handleLogReading = async (logData) => {
     try {
       await api.post('/customer/solar-log', logData);
-      alert(lang === 'ta' ? 'சோலார் அளவீடு வெற்றிகரமாக சேமிக்கப்பட்டது!' : 'Solar meter reading saved successfully!');
+      alert(i18t('customer.readingSavedAlert'));
       fetchDashboardData();
     } catch (err) {
-      alert(err.response?.data?.message || 'Failed to save solar reading.');
+      alert(err.response?.data?.message || i18t('customer.readingFailedAlert'));
     }
   };
 
+  const progressiveWaiverEnabled = useFeatureFlag('referral-progressive-emi-waiver', true);
+
   useEffect(() => {
     fetchDashboardData();
+    trackEvent('customer_portal_viewed', {
+      portal_section: 'customer',
+      initial_folder: activeFolder,
+      waiver_flag_enabled: progressiveWaiverEnabled
+    });
   }, []);
+
+  useEffect(() => {
+    if (showCalculatorModal) {
+      trackEvent('customer_calculator_opened', { portal_section: 'customer' });
+    }
+  }, [showCalculatorModal]);
+
+  useEffect(() => {
+    if (showServiceTicketModal) {
+      trackEvent('customer_service_modal_opened', { portal_section: 'customer' });
+    }
+  }, [showServiceTicketModal]);
+
+  useEffect(() => {
+    if (showStatementModal) {
+      trackEvent('customer_statement_viewed', { portal_section: 'customer', doc_view: 'statement_modal' });
+    }
+  }, [showStatementModal]);
 
   // Update live calculator result
   useEffect(() => {
@@ -229,11 +256,7 @@ export default function CustomerDashboard() {
   };
 
   if (loading) {
-    return (
-      <div className="flex justify-center items-center h-96">
-        <div className="w-10 h-10 border-4 border-teal-600 border-t-transparent rounded-full animate-spin"></div>
-      </div>
-    );
+    return <SolarLoadingState label={t.loading || 'Loading customer portal...'} className="h-96" />;
   }
 
   if (!customer || !customer.emiSchedule) {
@@ -332,18 +355,18 @@ export default function CustomerDashboard() {
 
           <div className="flex flex-wrap gap-2.5 sm:gap-3 items-center">
             {/* Metric 1: Total Outstanding */}
-            <div className="flex-1 min-w-[125px] bg-white/10 backdrop-blur-md rounded-2xl px-4 py-2.5 sm:px-5 sm:py-3 border border-white/10 text-center">
+            <SolarKpiCard index={0} className="flex-1 min-w-[125px] bg-white/10 backdrop-blur-md rounded-2xl px-4 py-2.5 sm:px-5 sm:py-3 border border-white/10 text-center">
               <p className="text-[10px] sm:text-xs font-semibold text-teal-200 uppercase tracking-wider">{t.totalOutstanding}</p>
               <p className="text-xl sm:text-2xl font-black mt-0.5">{formatCurrency(outstandingAmount)}</p>
-            </div>
+            </SolarKpiCard>
 
             {/* Metric 2: Next EMI Date */}
-            <div className="flex-1 min-w-[125px] bg-white/10 backdrop-blur-md rounded-2xl px-4 py-2.5 sm:px-5 sm:py-3 border border-white/10 text-center">
+            <SolarKpiCard index={1} className="flex-1 min-w-[125px] bg-white/10 backdrop-blur-md rounded-2xl px-4 py-2.5 sm:px-5 sm:py-3 border border-white/10 text-center">
               <p className="text-[10px] sm:text-xs font-semibold text-teal-200 uppercase tracking-wider">{t.nextEmiDate}</p>
               <p className="text-xl sm:text-2xl font-black mt-0.5">
                 {nextPendingEmi ? formatDate(nextPendingEmi.dueDate) : t.completed}
               </p>
-            </div>
+            </SolarKpiCard>
 
             {/* HIGH-VISIBILITY PAYMENT OPTION BUTTON */}
             <button

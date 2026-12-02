@@ -13,6 +13,7 @@ import { exportCustomersToCsv } from '../../utils/exportCsv.js';
 import { translations, getLanguage } from '../../utils/translations.js';
 import { compressImageFile } from '../../utils/imageCompressor.js';
 import BulkReminderModal from '../../components/BulkReminderModal.jsx';
+import TurnstileWidget from '../../components/TurnstileWidget.jsx';
 
 export default function CustomerManager() {
   const [customers, setCustomers] = useState([]);
@@ -50,6 +51,9 @@ export default function CustomerManager() {
   const [showAddModal, setShowAddModal] = useState(false);
   const [submitLoading, setSubmitLoading] = useState(false);
   const [detectingGps, setDetectingGps] = useState(false);
+  const [custTurnstileToken, setCustTurnstileToken] = useState('');
+  const [custTurnstileReset, setCustTurnstileReset] = useState(0);
+  const [custSubmitError, setCustSubmitError] = useState('');
 
   // Edit Customer Modal States
   const [showEditModal, setShowEditModal] = useState(false);
@@ -248,6 +252,11 @@ export default function CustomerManager() {
 
   const handleAddCustomerSubmit = async (e) => {
     e.preventDefault();
+    setCustSubmitError('');
+    if (!custTurnstileToken) {
+      setCustSubmitError('Please wait for Cloudflare security verification to finish before creating a customer.');
+      return;
+    }
     if (!formData.fullName || !formData.mobileNumber || !formData.solarCost) {
       alert('Please fill in all mandatory fields: Full Name, Mobile Number, and Solar Cost are compulsory.');
       return;
@@ -306,8 +315,12 @@ export default function CustomerManager() {
         }
       }
 
+      data.append('turnstileToken', custTurnstileToken);
       const res = await api.post('/admin/customers', data, {
-        headers: { 'Content-Type': 'multipart/form-data' }
+        headers: {
+          'Content-Type': 'multipart/form-data',
+          'x-turnstile-token': custTurnstileToken
+        }
       });
 
       alert('Customer successfully registered!');
@@ -347,9 +360,13 @@ export default function CustomerManager() {
       fetchCustomers(1);
     } catch (error) {
       console.error(error);
-      alert(error.response?.data?.message || 'Failed to create customer record.');
+      const msg = error.response?.data?.error || error.response?.data?.message || 'Failed to create customer record.';
+      setCustSubmitError(msg);
+      alert(msg);
     } finally {
       setSubmitLoading(false);
+      setCustTurnstileToken('');
+      setCustTurnstileReset((prev) => prev + 1);
     }
   };
 
@@ -1250,6 +1267,24 @@ export default function CustomerManager() {
               </div>
 
             </form>
+
+            {custSubmitError && (
+              <div className="mx-6 mb-2 p-2.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 text-xs font-medium">
+                {custSubmitError}
+              </div>
+            )}
+
+            <div className="px-6 pb-3">
+              <TurnstileWidget
+                appearance="interaction-only"
+                action="admin_customer_register"
+                compact
+                resetTrigger={custTurnstileReset}
+                onVerify={(tok) => setCustTurnstileToken(tok)}
+                onExpire={() => setCustTurnstileToken('')}
+                onError={(msg) => setCustSubmitError(msg || 'Security verification failed. Please retry.')}
+              />
+            </div>
 
             {/* Footer buttons */}
             <div className="px-6 py-4 border-t border-slate-200 dark:border-slate-800 flex justify-end space-x-3 bg-slate-50 dark:bg-slate-900/50 rounded-b-3xl">

@@ -1,6 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { useSearchParams, useNavigate, Link } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import api from '../utils/api.js';
+import TurnstileWidget from '../components/TurnstileWidget.jsx';
+import LanguageSelector from '../components/LanguageSelector.jsx';
 import { translations, getLanguage } from '../utils/translations.js';
 import {
   Sun, CheckCircle2, ShieldAlert, Sparkles, KeyRound,
@@ -13,13 +16,8 @@ export default function ActivateAccount() {
   const navigate = useNavigate();
   const token = searchParams.get('token') || '';
 
-  const [lang, setLang] = useState(getLanguage);
-  useEffect(() => {
-    const handleLangChange = () => setLang(getLanguage());
-    window.addEventListener('language-change', handleLangChange);
-    return () => window.removeEventListener('language-change', handleLangChange);
-  }, []);
-
+  const { i18n } = useTranslation();
+  const lang = (i18n.resolvedLanguage || i18n.language || 'en').toLowerCase().startsWith('ta') ? 'ta' : 'en';
   const t = translations[lang] || translations.en;
   const isTa = lang === 'ta';
 
@@ -43,6 +41,8 @@ export default function ActivateAccount() {
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const [activatedSuccess, setActivatedSuccess] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileReset, setTurnstileReset] = useState(0);
 
   // Verify token on mount
   useEffect(() => {
@@ -141,13 +141,23 @@ export default function ActivateAccount() {
       return;
     }
 
+    if (!turnstileToken) {
+      setSubmitError(isTa ? 'தயவுசெய்து பாதுகாப்பு சரிபார்ப்பை முடிக்கவும்.' : 'Please complete the security verification check before activating your account.');
+      return;
+    }
+
     try {
       setSubmitting(true);
-      const res = await api.post('/auth/activate-account', {
-        token,
-        username: username.trim(),
-        password
-      });
+      const res = await api.post(
+        '/auth/activate-account',
+        {
+          token,
+          username: username.trim(),
+          password,
+          turnstileToken
+        },
+        { headers: { 'x-turnstile-token': turnstileToken } }
+      );
 
       setActivatedSuccess(true);
 
@@ -167,15 +177,19 @@ export default function ActivateAccount() {
       }
     } catch (err) {
       console.error('Activation submission error:', err);
-      setSubmitError(err.response?.data?.message || (isTa ? 'கணக்கு செயல்படுத்துவதில் பிழை ஏற்பட்டது' : 'Failed to activate account.'));
+      setSubmitError(err.response?.data?.error || err.response?.data?.message || (isTa ? 'கணக்கு செயல்படுத்துவதில் பிழை ஏற்பட்டது' : 'Failed to activate account.'));
     } finally {
+      setTurnstileToken('');
+      setTurnstileReset((prev) => prev + 1);
       setSubmitting(false);
     }
   };
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-teal-950 flex flex-col justify-center items-center p-4 sm:p-6 text-white relative">
-      
+      <div className="absolute top-4 right-4 z-20">
+        <LanguageSelector variant="glass" />
+      </div>
       {/* Background Accent Gradients */}
       <div className="absolute top-1/4 left-1/2 -translate-x-1/2 w-96 h-96 bg-teal-500/10 rounded-full blur-3xl pointer-events-none" />
       <div className="absolute bottom-10 right-10 w-72 h-72 bg-amber-500/10 rounded-full blur-3xl pointer-events-none" />
@@ -405,10 +419,20 @@ export default function ActivateAccount() {
               )}
             </div>
 
+            <TurnstileWidget
+              appearance="always"
+              theme="dark"
+              action="activate_account"
+              resetTrigger={turnstileReset}
+              onVerify={(tok) => setTurnstileToken(tok)}
+              onExpire={() => setTurnstileToken('')}
+              onError={(msg) => setSubmitError(msg || 'Security verification failed. Please retry.')}
+            />
+
             {/* SUBMIT BUTTON */}
             <button
               type="submit"
-              disabled={submitting || (usernameAvailable === false) || !password || password !== confirmPassword}
+              disabled={submitting || (usernameAvailable === false) || !password || password !== confirmPassword || !turnstileToken}
               className="w-full py-3 rounded-xl bg-gradient-to-r from-teal-500 via-teal-600 to-emerald-600 hover:from-teal-600 hover:to-emerald-700 text-white font-bold text-sm shadow-lg shadow-teal-500/25 flex items-center justify-center space-x-2 transition-all active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {submitting ? (

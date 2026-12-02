@@ -6,6 +6,7 @@ import {
   Building, MapPin, User, ChevronRight, X, RefreshCw,
   ShieldCheck, FileText, Check, ShieldAlert, Trash2
 } from 'lucide-react';
+import { trackEvent } from '../../utils/posthog.js';
 
 const MILESTONES = [
   'Site Feasibility & Roof Structural Audit',
@@ -174,6 +175,13 @@ export default function SolarProjectManager() {
       await api.put(`/workforce/projects/${proj._id || proj.id || proj.projectId}`, {
         milestones: updatedMilestones,
         status: projStatus
+      });
+
+      trackEvent('feature_adopted', {
+        feature: 'installation_milestones',
+        portal_section: 'owner_admin',
+        milestone_index: milestoneIndex + 1,
+        next_status: nextStatus
       });
 
       setSuccessMsg('Project milestone updated!');

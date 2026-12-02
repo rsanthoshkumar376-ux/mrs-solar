@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import api from '../../utils/api.js';
 import { formatCurrency } from '../../utils/format.js';
 import { 
@@ -9,6 +10,19 @@ import {
   Headphones, Star, MessageSquare, ChevronDown, ChevronUp, UserCheck, MessageSquareShare, X, Gift, Phone, MapPin, CheckCircle2
 } from 'lucide-react';
 import { translations, getLanguage } from '../../utils/translations.js';
+import AvailabilityMonitorCard from '../../components/AvailabilityMonitorCard.jsx';
+import { AnimatePresence } from 'framer-motion';
+import {
+  SolarChartBar,
+  SolarKpiCard,
+  SolarLoadingState,
+  SolarNotificationItem
+} from '../../components/MotionPrimitives.jsx';
+const OperationsMapPanel = React.lazy(() => import('../../components/OperationsMapPanel.jsx'));
+
+const ExcelReportsCenter = React.lazy(() => import('../../components/ExcelReportsCenter.jsx'));
+const OwnerSalaryPerformanceControl = React.lazy(() => import('../../components/OwnerSalaryPerformanceControl.jsx'));
+const WorkerRecruitmentPanel = React.lazy(() => import('../../components/WorkerRecruitmentPanel.jsx'));
 
 export default function AdminDashboard() {
   const navigate = useNavigate();
@@ -20,8 +34,9 @@ export default function AdminDashboard() {
   const [workforceStats, setWorkforceStats] = useState(null);
   const [loading, setLoading] = useState(true);
   const [schedulerRunning, setSchedulerRunning] = useState(false);
+  const { t: i18t, i18n } = useTranslation();
+  const lang = (i18n.resolvedLanguage || i18n.language || 'en').toLowerCase().startsWith('ta') ? 'ta' : 'en';
   const [exportLoading, setExportLoading] = useState(false);
-  const [lang, setLang] = useState(getLanguage);
 
   // Customer Live Support Monitoring States
   const [supportData, setSupportData] = useState(null);
@@ -33,12 +48,6 @@ export default function AdminDashboard() {
   const [selectedNewManager, setSelectedNewManager] = useState('');
   const [reassignLoading, setReassignLoading] = useState(false);
   const [managersList, setManagersList] = useState([]);
-
-  useEffect(() => {
-    const handleLangChange = () => setLang(getLanguage());
-    window.addEventListener('language-change', handleLangChange);
-    return () => window.removeEventListener('language-change', handleLangChange);
-  }, []);
 
   const t = translations[lang] || translations.en;
 
@@ -246,11 +255,7 @@ export default function AdminDashboard() {
   };
 
   if (loading) {
-    return (
-      <div className="flex justify-center items-center h-96">
-        <div className="w-10 h-10 border-4 border-teal-600 border-t-transparent rounded-full animate-spin"></div>
-      </div>
-    );
+    return <SolarLoadingState label={i18t('common.loading', { defaultValue: 'Loading Owner Dashboard...' })} className="h-96" />;
   }
 
   // Find max value in monthly collections for sizing the chart
@@ -351,6 +356,20 @@ export default function AdminDashboard() {
         </div>
       )}
 
+      {/* SYSTEM AVAILABILITY & UPTIMEROBOT MONITORING PANEL (OWNER ONLY) */}
+      <AvailabilityMonitorCard />
+
+      {/* INTERACTIVE LEAFLET & OPENSTREETMAP INSTALLATIONS MAP (OWNER PORTAL) */}
+      <React.Suspense
+        fallback={
+          <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-500">
+            Loading interactive OpenStreetMap panel...
+          </div>
+        }
+      >
+        <OperationsMapPanel roleMode="owner" compact />
+      </React.Suspense>
+
       {/* OWNER REFERRAL APPROVALS & PROGRESSIVE EMI DEDUCTIONS */}
       {referrals.some(r => r.status === 'pending_approval') && (
         <div className="p-5 rounded-3xl bg-gradient-to-r from-purple-950/40 via-slate-900 to-slate-900 border-2 border-purple-500/40 shadow-xl space-y-4 animate-fade-in">
@@ -361,9 +380,9 @@ export default function AdminDashboard() {
               </div>
               <div>
                 <h3 className="text-base font-black text-white flex items-center space-x-2">
-                  <span>Customer Referrals Awaiting Owner Confirmation</span>
+                  <span>{i18t('admin.referralsPendingTitle')}</span>
                   <span className="px-2.5 py-0.5 rounded-full text-xs font-black bg-purple-500 text-white animate-pulse">
-                    {referrals.filter(r => r.status === 'pending_approval').length} Pending
+                    {i18t('admin.pendingBadge', { count: referrals.filter(r => r.status === 'pending_approval').length })}
                   </span>
                 </h3>
                 <p className="text-xs text-slate-400">
@@ -452,7 +471,7 @@ export default function AdminDashboard() {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-5">
         
         {/* STAT 1: Customers */}
-        <div className="glass-premium rounded-2xl sm:rounded-3xl p-4 sm:p-5 shadow-sm flex items-center space-x-3.5 border-l-4 border-l-teal-600 hover-scale">
+        <SolarKpiCard index={0} className="glass-premium rounded-2xl sm:rounded-3xl p-4 sm:p-5 shadow-sm flex items-center space-x-3.5 border-l-4 border-l-teal-600">
           <div className="p-3 bg-teal-50 dark:bg-teal-950/40 text-teal-600 dark:text-teal-400 rounded-2xl">
             <Users className="w-6 h-6" />
           </div>
@@ -465,11 +484,11 @@ export default function AdminDashboard() {
                 : `${stats?.activeCustomers} Active | ${stats?.completedCustomers} Paid Off`}
             </p>
           </div>
-        </div>
+        </SolarKpiCard>
 
         {/* STAT 2: Solar Projects */}
-        <div className="glass-premium rounded-2xl sm:rounded-3xl p-4 sm:p-5 shadow-sm flex items-center space-x-3.5 border-l-4 border-l-yellow-500 hover-scale">
-          <div className="p-3 bg-yellow-50 dark:bg-yellow-950/40 text-yellow-500 dark:text-yellow-400 rounded-2xl">
+        <SolarKpiCard index={1} className="glass-premium rounded-2xl sm:rounded-3xl p-4 sm:p-5 shadow-sm flex items-center space-x-3.5 border-l-4 border-l-[#FFB703]">
+          <div className="p-3 bg-yellow-50 dark:bg-yellow-950/40 text-amber-500 dark:text-[#FFB703] rounded-2xl">
             <Zap className="w-6 h-6" />
           </div>
           <div>
@@ -477,10 +496,10 @@ export default function AdminDashboard() {
             <h3 className="text-2xl font-black text-slate-800 dark:text-white mt-1">{stats?.totalSolarCapacityKw} kW</h3>
             <p className="text-xs text-slate-500 mt-0.5">{t.totalCapacityInstalled}</p>
           </div>
-        </div>
+        </SolarKpiCard>
 
         {/* STAT 3: Loan Volume */}
-        <div className="glass-premium rounded-2xl sm:rounded-3xl p-4 sm:p-5 shadow-sm flex items-center space-x-3.5 border-l-4 border-l-indigo-600 hover-scale">
+        <SolarKpiCard index={2} className="glass-premium rounded-2xl sm:rounded-3xl p-4 sm:p-5 shadow-sm flex items-center space-x-3.5 border-l-4 border-l-[#0B132B] dark:border-l-indigo-500">
           <div className="p-3 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 rounded-2xl">
             <DollarSign className="w-6 h-6" />
           </div>
@@ -489,10 +508,10 @@ export default function AdminDashboard() {
             <h3 className="text-2xl font-black text-slate-800 dark:text-white mt-1">{formatCurrency(stats?.totalLoanAmount, false)}</h3>
             <p className="text-xs text-slate-500 mt-0.5">{t.fundedSolarFinancing}</p>
           </div>
-        </div>
+        </SolarKpiCard>
 
         {/* STAT 4: Collected */}
-        <div className="glass-premium rounded-2xl sm:rounded-3xl p-4 sm:p-5 shadow-sm flex items-center space-x-3.5 border-l-4 border-l-emerald-500 hover-scale">
+        <SolarKpiCard index={3} className="glass-premium rounded-2xl sm:rounded-3xl p-4 sm:p-5 shadow-sm flex items-center space-x-3.5 border-l-4 border-l-emerald-500">
           <div className="p-3 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-500 dark:text-emerald-400 rounded-2xl">
             <Wallet className="w-6 h-6" />
           </div>
@@ -501,10 +520,10 @@ export default function AdminDashboard() {
             <h3 className="text-2xl font-black text-slate-800 dark:text-white mt-1">{formatCurrency(stats?.totalAmountCollected, false)}</h3>
             <p className="text-xs text-slate-500 mt-0.5">{t.totalEmisPenaltiesPaid}</p>
           </div>
-        </div>
+        </SolarKpiCard>
 
         {/* STAT 5: Overdue Count */}
-        <div className="glass-premium rounded-2xl sm:rounded-3xl p-4 sm:p-5 shadow-sm flex items-center space-x-3.5 border-l-4 border-l-red-500 hover-scale">
+        <SolarKpiCard index={4} className="glass-premium rounded-2xl sm:rounded-3xl p-4 sm:p-5 shadow-sm flex items-center space-x-3.5 border-l-4 border-l-red-500">
           <div className="p-3 bg-red-50 dark:bg-red-950/40 text-red-500 dark:text-red-400 rounded-2xl">
             <ShieldAlert className="w-6 h-6 animate-pulse" />
           </div>
@@ -513,10 +532,10 @@ export default function AdminDashboard() {
             <h3 className="text-2xl font-black text-slate-800 dark:text-white mt-1">{stats?.overdueCustomers}</h3>
             <p className="text-xs text-slate-500 mt-0.5">{t.unpaidOverdueNote}</p>
           </div>
-        </div>
+        </SolarKpiCard>
 
         {/* STAT 6: Pending EMIs */}
-        <div className="glass-premium rounded-2xl sm:rounded-3xl p-4 sm:p-5 shadow-sm flex items-center space-x-3.5 border-l-4 border-l-orange-500 hover-scale">
+        <SolarKpiCard index={5} className="glass-premium rounded-2xl sm:rounded-3xl p-4 sm:p-5 shadow-sm flex items-center space-x-3.5 border-l-4 border-l-orange-500">
           <div className="p-3 bg-orange-50 dark:bg-orange-950/40 text-orange-50 dark:text-orange-400 rounded-2xl">
             <Clock className="w-6 h-6" />
           </div>
@@ -529,10 +548,10 @@ export default function AdminDashboard() {
                 : `${stats?.pendingPaymentsCount} unpaid installments`}
             </p>
           </div>
-        </div>
+        </SolarKpiCard>
 
         {/* STAT 7: Profit */}
-        <div className="glass-premium rounded-2xl sm:rounded-3xl p-4 sm:p-5 shadow-sm flex items-center space-x-3.5 border-l-4 border-l-amber-500 hover-scale">
+        <SolarKpiCard index={6} className="glass-premium rounded-2xl sm:rounded-3xl p-4 sm:p-5 shadow-sm flex items-center space-x-3.5 border-l-4 border-l-amber-500">
           <div className="p-3 bg-amber-50 dark:bg-amber-950/40 text-amber-500 dark:text-amber-400 rounded-2xl">
             <TrendingUp className="w-6 h-6" />
           </div>
@@ -541,10 +560,10 @@ export default function AdminDashboard() {
             <h3 className="text-2xl font-black text-slate-800 dark:text-white mt-1">{formatCurrency(stats?.totalProfit, false)}</h3>
             <p className="text-xs text-slate-500 mt-0.5">{t.interestLateFeeProfitNote}</p>
           </div>
-        </div>
+        </SolarKpiCard>
 
         {/* STAT 8: Activity */}
-        <div className="glass-premium rounded-2xl sm:rounded-3xl p-4 sm:p-5 shadow-sm flex items-center space-x-3.5 border-l-4 border-l-slate-500 hover-scale">
+        <SolarKpiCard index={7} className="glass-premium rounded-2xl sm:rounded-3xl p-4 sm:p-5 shadow-sm flex items-center space-x-3.5 border-l-4 border-l-slate-500">
           <div className="p-3 bg-slate-50 dark:bg-slate-800 text-slate-500 dark:text-slate-400 rounded-2xl">
             <Activity className="w-6 h-6" />
           </div>
@@ -564,7 +583,7 @@ export default function AdminDashboard() {
               })()}
             </p>
           </div>
-        </div>
+        </SolarKpiCard>
 
       </div>
 
@@ -582,7 +601,7 @@ export default function AdminDashboard() {
                 <h3 className="text-lg font-black text-slate-800 dark:text-white flex items-center space-x-2">
                   <span>{t.portfolioAtRiskTitle}</span>
                   <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 bg-indigo-100 dark:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 rounded-full">
-                    Banking / NBFC Grade
+                    {i18t('admin.bankingBadge')}
                   </span>
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">{t.portfolioAtRiskSubtitle}</p>
@@ -595,7 +614,7 @@ export default function AdminDashboard() {
               onClick={handleExportCsv}
               disabled={exportLoading}
               className="px-3.5 py-2 text-xs font-bold rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center space-x-1.5 transition-colors border border-slate-200 dark:border-slate-700 disabled:opacity-60"
-              title="Download CA / Tally compatible ledger with HSN 8541 and state codes"
+              title={i18t('admin.titleCsvExport')}
             >
               <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
               <span>{exportLoading ? t.exportingAudit : t.exportTallyCsvBtn}</span>
@@ -605,7 +624,7 @@ export default function AdminDashboard() {
               onClick={handleExportExcel}
               disabled={exportLoading}
               className="px-3.5 py-2 text-xs font-bold rounded-xl bg-teal-600 hover:bg-teal-700 text-white flex items-center space-x-1.5 transition-colors shadow-sm shadow-teal-500/20 disabled:opacity-60"
-              title="Download complete multi-sheet Excel financial ledger"
+              title={i18t('admin.titleExcelExport')}
             >
               <ArrowDownToLine className="w-3.5 h-3.5" />
               <span>{exportLoading ? t.exportingAudit : t.exportExcelLedgerBtn}</span>
@@ -673,7 +692,7 @@ export default function AdminDashboard() {
           <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-900/40 border border-slate-200/50 dark:border-slate-800/60 flex items-center justify-between">
             <div>
               <p className="text-xs font-bold text-slate-500 uppercase">{t.collectionEfficiency}</p>
-              <p className="text-xs text-slate-400 mt-0.5">Total collected vs scheduled billing volume</p>
+              <p className="text-xs text-slate-400 mt-0.5">{i18t('admin.colEffSubtitle')}</p>
             </div>
             <div className="text-right">
               <span className="text-2xl font-black text-teal-600 dark:text-teal-400 font-mono">
@@ -686,7 +705,7 @@ export default function AdminDashboard() {
           <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-900/40 border border-slate-200/50 dark:border-slate-800/60 flex items-center justify-between">
             <div>
               <p className="text-xs font-bold text-slate-500 uppercase">{t.npaRatio}</p>
-              <p className="text-xs text-slate-400 mt-0.5">PAR 90+ non-performing loans vs total book</p>
+              <p className="text-xs text-slate-400 mt-0.5">{i18t('admin.npaRatioSubtitle')}</p>
             </div>
             <div className="text-right">
               <span className={`text-2xl font-black font-mono ${
@@ -802,16 +821,18 @@ export default function AdminDashboard() {
                   )}
                   
                   {/* Bar */}
-                  <div 
-                    style={{ height: `${heightPct}%` }}
-                    className={`w-full max-w-[28px] rounded-t-lg transition-all duration-500 cursor-pointer ${
+                  <SolarChartBar
+                    index={idx}
+                    heightPct={heightPct}
+                    isSelected={isCurrentMonth}
+                    className={`w-full max-w-[28px] rounded-t-lg transition-colors cursor-pointer ${
                       val === 0 
                         ? 'bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700' 
                         : isCurrentMonth
-                        ? 'bg-gradient-to-t from-yellow-500 to-amber-400 glow-yellow shadow-md shadow-amber-500/20'
+                        ? 'bg-gradient-to-t from-orange-500 to-[#FFB703] shadow-md shadow-amber-500/20'
                         : 'bg-gradient-to-t from-teal-600 to-emerald-500 group-hover:from-teal-500 group-hover:to-emerald-400 shadow-sm'
                     }`}
-                  ></div>
+                  />
                   
                   {/* Month Label */}
                   <span className={`text-[9px] sm:text-[10px] font-bold mt-2 truncate ${isCurrentMonth ? 'text-teal-600 dark:text-teal-400 underline decoration-2' : 'text-slate-400'}`}>
@@ -848,48 +869,51 @@ export default function AdminDashboard() {
               {notifications.length === 0 ? (
                 <p className="text-xs text-slate-400 py-6 text-center">{t.noAlertsToday}</p>
               ) : (
-                notifications.map((n) => {
-                  const targetCustomerId = n.customerId || n.message?.match(/SOL-\d+/)?.[0];
-                  return (
-                    <div 
-                      key={n._id} 
-                      onClick={() => {
-                        if (targetCustomerId) {
-                          navigate(`/admin/customers/${targetCustomerId}`);
-                        } else {
-                          navigate('/admin/customers');
-                        }
-                      }}
-                      title={t.clickToOpenFile || "Click to open customer file"}
-                      className="p-3 bg-slate-50 dark:bg-slate-900/50 hover:bg-teal-50/60 dark:hover:bg-slate-800/80 border border-slate-200/50 dark:border-slate-800/50 hover:border-teal-500/40 rounded-2xl flex items-start justify-between text-[11px] leading-relaxed cursor-pointer group transition-all"
-                    >
-                      <div className="flex items-start space-x-2.5 flex-1 min-w-0 pr-2">
-                        {n.type?.includes('Overdue') ? (
-                          <ShieldAlert className="w-4 h-4 text-red-500 mt-0.5 flex-shrink-0" />
-                        ) : n.type?.includes('Payment') ? (
-                          <CheckCircle className="w-4 h-4 text-emerald-500 mt-0.5 flex-shrink-0" />
-                        ) : (
-                          <Users className="w-4 h-4 text-teal-500 mt-0.5 flex-shrink-0" />
-                        )}
-                        <div className="flex-1 min-w-0">
-                          <p className="font-bold text-slate-700 dark:text-slate-200 group-hover:text-teal-600 dark:group-hover:text-teal-400 transition-colors">{n.title}</p>
-                          <p className="text-slate-500 dark:text-slate-400 mt-0.5">{n.message}</p>
+                <AnimatePresence initial={false}>
+                  {notifications.map((n, idx) => {
+                    const targetCustomerId = n.customerId || n.message?.match(/SOL-\d+/)?.[0];
+                    return (
+                      <SolarNotificationItem
+                        key={n._id || idx}
+                        index={idx}
+                        onClick={() => {
+                          if (targetCustomerId) {
+                            navigate(`/admin/customers/${targetCustomerId}`);
+                          } else {
+                            navigate('/admin/customers');
+                          }
+                        }}
+                        title={t.clickToOpenFile || "Click to open customer file"}
+                        className="p-3 bg-slate-50 dark:bg-slate-900/50 hover:bg-amber-50/50 dark:hover:bg-slate-800/80 border border-slate-200/50 dark:border-slate-800/50 hover:border-[#FFB703]/50 rounded-2xl flex items-start justify-between text-[11px] leading-relaxed cursor-pointer group transition-colors"
+                      >
+                        <div className="flex items-start space-x-2.5 flex-1 min-w-0 pr-2">
+                          {n.type?.includes('Overdue') ? (
+                            <ShieldAlert className="w-4 h-4 text-red-500 mt-0.5 flex-shrink-0" />
+                          ) : n.type?.includes('Payment') ? (
+                            <CheckCircle className="w-4 h-4 text-emerald-500 mt-0.5 flex-shrink-0" />
+                          ) : (
+                            <Users className="w-4 h-4 text-teal-500 mt-0.5 flex-shrink-0" />
+                          )}
+                          <div className="flex-1 min-w-0">
+                            <p className="font-bold text-slate-700 dark:text-slate-200 group-hover:text-[#0B132B] dark:group-hover:text-[#FFB703] transition-colors">{n.title}</p>
+                            <p className="text-slate-500 dark:text-slate-400 mt-0.5">{n.message}</p>
+                          </div>
                         </div>
-                      </div>
-                      <div className="flex items-center space-x-1 shrink-0 mt-0.5">
-                        <button
-                          type="button"
-                          onClick={(e) => handleDeleteNotification(n._id, e)}
-                          className="p-1 rounded-lg text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors opacity-70 group-hover:opacity-100"
-                          title="Clear this alert"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                        <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-teal-600 group-hover:translate-x-0.5 transition-all" />
-                      </div>
-                    </div>
-                  );
-                })
+                        <div className="flex items-center space-x-1 shrink-0 mt-0.5">
+                          <button
+                            type="button"
+                            onClick={(e) => handleDeleteNotification(n._id, e)}
+                            className="p-1 rounded-lg text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors opacity-70 group-hover:opacity-100"
+                            title="Clear this alert"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                          <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-[#0B132B] dark:group-hover:text-[#FFB703] group-hover:translate-x-0.5 transition-all" />
+                        </div>
+                      </SolarNotificationItem>
+                    );
+                  })}
+                </AnimatePresence>
               )}
             </div>
           </div>
@@ -911,14 +935,14 @@ export default function AdminDashboard() {
             <div>
               <div className="flex items-center space-x-2">
                 <h3 className="text-lg font-black text-slate-800 dark:text-white">
-                  Customer Live Support & SLA Escalation Monitoring
+                  {i18t('support.ownerSlaTitle')}
                 </h3>
                 <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-300 rounded-full font-mono">
-                  Owner Audit
+                  {i18t('support.ownerSlaBadge')}
                 </span>
               </div>
               <p className="text-xs text-slate-500 mt-0.5">
-                Real-time human manager dispatch, AI-to-staff escalations, customer satisfaction ratings, and response SLA tracking.
+                {i18t('support.ownerSlaDesc')}
               </p>
             </div>
           </div>
@@ -928,61 +952,61 @@ export default function AdminDashboard() {
             className="px-3.5 py-1.5 text-xs font-bold rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-300 flex items-center space-x-1.5 transition-colors self-start sm:self-auto"
           >
             <RefreshCw className="w-3.5 h-3.5" />
-            <span>Refresh Monitoring</span>
+            <span>{i18t('support.refreshMonitoring')}</span>
           </button>
         </div>
 
         {/* 6 KPI METRICS */}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3.5">
           <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/60 dark:border-slate-800/80 shadow-xs">
-            <span className="text-[10px] font-bold uppercase text-slate-400 block tracking-wider">Total Requests</span>
+            <span className="text-[10px] font-bold uppercase text-slate-400 block tracking-wider">{i18t('support.totalRequests')}</span>
             <span className="text-2xl font-black text-slate-800 dark:text-white font-mono mt-1 block">
               {supportData?.kpis?.totalTickets ?? 0}
             </span>
-            <span className="text-[10px] text-slate-500 mt-0.5 block">AI Escalated</span>
+            <span className="text-[10px] text-slate-500 mt-0.5 block">{i18t('support.aiEscalatedSub')}</span>
           </div>
 
           <div className="p-4 rounded-2xl bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200/60 dark:border-amber-800/40 shadow-xs">
-            <span className="text-[10px] font-bold uppercase text-amber-700 dark:text-amber-400 block tracking-wider">New & Pending</span>
+            <span className="text-[10px] font-bold uppercase text-amber-700 dark:text-amber-400 block tracking-wider">{i18t('support.newPending')}</span>
             <span className="text-2xl font-black text-amber-600 dark:text-amber-400 font-mono mt-1 block">
               {supportData?.kpis?.openTickets ?? 0}
             </span>
-            <span className="text-[10px] text-amber-600 dark:text-amber-400 mt-0.5 block">In Dispatch Queue</span>
+            <span className="text-[10px] text-amber-600 dark:text-amber-400 mt-0.5 block">{i18t('support.dispatchQueueSub')}</span>
           </div>
 
           <div className="p-4 rounded-2xl bg-blue-50/60 dark:bg-blue-950/20 border border-blue-200/60 dark:border-blue-800/40 shadow-xs">
-            <span className="text-[10px] font-bold uppercase text-blue-700 dark:text-blue-400 block tracking-wider">In Progress</span>
+            <span className="text-[10px] font-bold uppercase text-blue-700 dark:text-blue-400 block tracking-wider">{i18t('support.inProgress')}</span>
             <span className="text-2xl font-black text-blue-600 dark:text-blue-400 font-mono mt-1 block">
               {supportData?.kpis?.inProgressTickets ?? 0}
             </span>
-            <span className="text-[10px] text-blue-600 dark:text-blue-400 mt-0.5 block">Manager Chat Active</span>
+            <span className="text-[10px] text-blue-600 dark:text-blue-400 mt-0.5 block">{i18t('support.managerChatActiveSub')}</span>
           </div>
 
           <div className="p-4 rounded-2xl bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200/60 dark:border-emerald-800/40 shadow-xs">
-            <span className="text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-400 block tracking-wider">Resolved Tickets</span>
+            <span className="text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-400 block tracking-wider">{i18t('support.resolvedTickets')}</span>
             <span className="text-2xl font-black text-emerald-600 dark:text-emerald-400 font-mono mt-1 block">
               {(supportData?.kpis?.resolvedTickets ?? 0) + (supportData?.kpis?.closedTickets ?? 0)}
             </span>
-            <span className="text-[10px] text-emerald-600 dark:text-emerald-400 mt-0.5 block">Customer Satisfied</span>
+            <span className="text-[10px] text-emerald-600 dark:text-emerald-400 mt-0.5 block">{i18t('support.satisfiedSub')}</span>
           </div>
 
           <div className="p-4 rounded-2xl bg-gradient-to-br from-amber-500/10 to-orange-500/10 border border-amber-300 dark:border-amber-700 shadow-xs">
-            <span className="text-[10px] font-bold uppercase text-amber-800 dark:text-amber-300 block tracking-wider">Satisfaction</span>
+            <span className="text-[10px] font-bold uppercase text-amber-800 dark:text-amber-300 block tracking-wider">{i18t('support.satisfaction')}</span>
             <div className="flex items-center space-x-1.5 mt-1">
               <Star className="w-5 h-5 fill-amber-400 text-amber-500" />
               <span className="text-2xl font-black text-slate-800 dark:text-white font-mono">
                 {supportData?.kpis?.avgRating ? Number(supportData.kpis.avgRating).toFixed(1) : '5.0'}
               </span>
             </div>
-            <span className="text-[10px] text-amber-600 dark:text-amber-400 mt-0.5 block">Average Rating / 5.0</span>
+            <span className="text-[10px] text-amber-600 dark:text-amber-400 mt-0.5 block">{i18t('support.avgRatingSub')}</span>
           </div>
 
           <div className="p-4 rounded-2xl bg-purple-50/60 dark:bg-purple-950/20 border border-purple-200/60 dark:border-purple-800/40 shadow-xs">
-            <span className="text-[10px] font-bold uppercase text-purple-700 dark:text-purple-400 block tracking-wider">Avg Response Time</span>
+            <span className="text-[10px] font-bold uppercase text-purple-700 dark:text-purple-400 block tracking-wider">{i18t('support.avgResponseTime')}</span>
             <span className="text-2xl font-black text-purple-600 dark:text-purple-400 font-mono mt-1 block">
               {supportData?.kpis?.avgResponseMinutes ?? 12}m
             </span>
-            <span className="text-[10px] text-purple-600 dark:text-purple-400 mt-0.5 block">Manager Pickup SLA</span>
+            <span className="text-[10px] text-purple-600 dark:text-purple-400 mt-0.5 block">{i18t('support.pickupSlaSub')}</span>
           </div>
         </div>
 
@@ -991,7 +1015,7 @@ export default function AdminDashboard() {
           <div className="flex items-center justify-between">
             <h4 className="text-xs font-black uppercase text-slate-500 dark:text-slate-400 tracking-wider flex items-center space-x-1.5">
               <Users className="w-4 h-4 text-teal-500" />
-              <span>Individual Manager Support Performance</span>
+              <span>{i18t('support.mgrPerformanceHeading')}</span>
             </h4>
           </div>
 
@@ -999,20 +1023,20 @@ export default function AdminDashboard() {
             <table className="w-full text-left text-xs text-slate-700 dark:text-slate-300">
               <thead className="bg-slate-50 dark:bg-slate-950 text-slate-500 uppercase text-[10px] font-bold tracking-wider">
                 <tr>
-                  <th className="p-3">Manager Name & ID</th>
-                  <th className="p-3 text-center">Assigned</th>
-                  <th className="p-3 text-center">Active Now</th>
-                  <th className="p-3 text-center">Resolved</th>
-                  <th className="p-3 text-center">Satisfaction</th>
-                  <th className="p-3 text-center">Avg Response</th>
-                  <th className="p-3 text-right">Performance Status</th>
+                  <th className="p-3">{i18t('support.colManagerNameId')}</th>
+                  <th className="p-3 text-center">{i18t('support.colAssigned')}</th>
+                  <th className="p-3 text-center">{i18t('support.colActiveNow')}</th>
+                  <th className="p-3 text-center">{i18t('support.colResolved')}</th>
+                  <th className="p-3 text-center">{i18t('support.colSatisfaction')}</th>
+                  <th className="p-3 text-center">{i18t('support.colAvgResponse')}</th>
+                  <th className="p-3 text-right">{i18t('support.colStatus')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 bg-white dark:bg-slate-900">
                 {(supportData?.managerPerformance || []).length === 0 ? (
                   <tr>
                     <td colSpan={7} className="p-4 text-center text-slate-400 italic">
-                      No manager assignments logged yet.
+                      {i18t('support.noMgrLogs')}
                     </td>
                   </tr>
                 ) : (
@@ -1278,13 +1302,50 @@ export default function AdminDashboard() {
         </div>
       )}
 
+      {/* OWNER SALARY & PERFORMANCE CONTROL */}
+      <div id="salary-performance-control">
+        <React.Suspense
+          fallback={
+            <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center text-xs font-bold text-slate-500">
+              Loading MRS SOLAR Salary & Performance Control...
+            </div>
+          }
+        >
+          <OwnerSalaryPerformanceControl />
+        </React.Suspense>
+      </div>
+
+      {/* OWNER WORKER RECRUITMENT & ONBOARDING CONTROL */}
+      <div id="worker-recruitment-control">
+        <React.Suspense
+          fallback={
+            <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center text-xs font-bold text-slate-500">
+              Loading Worker Recruitment Dashboard...
+            </div>
+          }
+        >
+          <WorkerRecruitmentPanel />
+        </React.Suspense>
+      </div>
+
+      {/* OWNER EXCEL REPORTING CENTER (.XLSX) */}
+      <React.Suspense
+        fallback={
+          <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center text-xs font-bold text-slate-500">
+            Loading MRS SOLAR Excel Reporting Center...
+          </div>
+        }
+      >
+        <ExcelReportsCenter compact />
+      </React.Suspense>
+
       {/* REASSIGN TICKET MODAL */}
       {reassigningTicket && (
         <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white dark:bg-slate-900 w-full max-w-md rounded-3xl p-6 border border-slate-200 dark:border-slate-800 shadow-2xl space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
               <h3 className="font-bold text-slate-900 dark:text-white text-sm">
-                Reassign Support Ticket: {reassigningTicket.ticketId}
+                {i18t('support.reassignTitle', { ticketId: reassigningTicket.ticketId })}
               </h3>
               <button onClick={() => setReassigningTicket(null)}>
                 <X className="w-4 h-4 text-slate-500" />
@@ -1326,7 +1387,7 @@ export default function AdminDashboard() {
                 disabled={reassignLoading}
                 className="px-4 py-2 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-600 text-white shadow-md transition-colors"
               >
-                {reassignLoading ? 'Reassigning...' : 'Confirm Reassignment'}
+                {reassignLoading ? i18t('support.reassigning') : i18t('support.confirmReassign')}
               </button>
             </div>
           </div>

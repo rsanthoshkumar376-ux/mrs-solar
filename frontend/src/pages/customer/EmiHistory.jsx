@@ -3,6 +3,7 @@ import api from '../../utils/api.js';
 import { formatCurrency, formatDate } from '../../utils/format.js';
 import { History, Download, Printer, Sun, CheckCircle, HelpCircle } from 'lucide-react';
 import { translations, getLanguage } from '../../utils/translations.js';
+import { trackEvent } from '../../utils/posthog.js';
 
 export default function EmiHistory() {
   const [payments, setPayments] = useState([]);
@@ -31,6 +32,7 @@ export default function EmiHistory() {
 
   useEffect(() => {
     fetchPayments();
+    trackEvent('customer_portal_viewed', { portal_section: 'customer', active_view: 'payment_history' });
   }, []);
 
   const handlePrint = () => {

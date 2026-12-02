@@ -1,15 +1,17 @@
 import React, { useState, useEffect } from 'react';
+import { useTranslation } from 'react-i18next';
 import { 
   X, Wrench, AlertTriangle, CheckCircle2, Clock, Send, 
   MessageCircle, Sparkles, AlertCircle, Plus, FileText
 } from 'lucide-react';
 import api from '../utils/api.js';
 import { formatDate } from '../utils/format.js';
-import { getLanguage } from '../utils/translations.js';
+import { AnimatePresence } from 'framer-motion';
+import { SolarModalShell, SolarSuccessBadge } from './MotionPrimitives.jsx';
 
 export default function ServiceTicketModal({ isOpen, onClose, customer }) {
-  const lang = getLanguage();
-  const isTa = lang === 'ta';
+  const { t, i18n } = useTranslation();
+  const isTa = (i18n.resolvedLanguage || i18n.language || 'en').toLowerCase().startsWith('ta');
 
   const [tickets, setTickets] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -42,12 +44,10 @@ export default function ServiceTicketModal({ isOpen, onClose, customer }) {
     }
   }, [isOpen]);
 
-  if (!isOpen) return null;
-
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!description.trim()) {
-      setErrorMsg(isTa ? 'தயவுசெய்து பிரச்சனையின் விவரத்தை உள்ளிடவும்.' : 'Please describe the issue.');
+      setErrorMsg(t('validation.describeIssue'));
       return;
     }
 
@@ -61,7 +61,7 @@ export default function ServiceTicketModal({ isOpen, onClose, customer }) {
         priority
       });
 
-      setSuccessMsg(isTa ? 'பராமரிப்பு கோரிக்கை வெற்றிகரமாக பதிவு செய்யப்பட்டது!' : 'Service request registered successfully! Our team will contact you.');
+      setSuccessMsg(t('support.requestSuccess'));
       setDescription('');
       setShowNewForm(false);
       fetchTickets();
@@ -74,8 +74,12 @@ export default function ServiceTicketModal({ isOpen, onClose, customer }) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-md overflow-y-auto animate-fade-in">
-      <div className="relative w-full max-w-xl bg-white dark:bg-slate-900 border border-teal-500/30 rounded-3xl shadow-2xl overflow-hidden my-6">
+    <SolarModalShell
+      isOpen={Boolean(isOpen)}
+      onClose={onClose}
+      backdropClassName="bg-slate-950/80 backdrop-blur-md"
+      panelClassName="relative w-full max-w-xl bg-white dark:bg-[#0B132B] border border-[#FFB703]/40 rounded-3xl shadow-2xl overflow-hidden my-6"
+    >
         
         {/* HEADER */}
         <div className="flex items-center justify-between p-5 border-b border-slate-200 dark:border-slate-800 bg-gradient-to-r from-teal-500/10 via-emerald-500/10 to-transparent">
@@ -104,12 +108,11 @@ export default function ServiceTicketModal({ isOpen, onClose, customer }) {
         {/* CONTENT */}
         <div className="p-5 sm:p-6 space-y-4 max-h-[75vh] overflow-y-auto">
 
-          {successMsg && (
-            <div className="p-3 rounded-xl bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200 text-xs flex items-center space-x-2 font-bold">
-              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
-              <span>{successMsg}</span>
-            </div>
-          )}
+          <AnimatePresence>
+            {successMsg && (
+              <SolarSuccessBadge message={successMsg} />
+            )}
+          </AnimatePresence>
 
           {/* ACTION BUTTON */}
           <div className="flex justify-between items-center">
@@ -145,44 +148,44 @@ export default function ServiceTicketModal({ isOpen, onClose, customer }) {
                   onChange={(e) => setCategory(e.target.value)}
                   className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 px-3 py-2 rounded-xl text-xs font-semibold text-slate-800 dark:text-white outline-none focus:ring-2 focus:ring-teal-500"
                 >
-                  <option value="Inverter Alert / Red Light">🔴 Inverter Alert / Red Light Blinking</option>
-                  <option value="Solar Panel Dust Cleaning">🧹 Panel Dust / Water Cleaning Request</option>
-                  <option value="Low Unit Generation">⚡ Generation Drop / Low Units Generated</option>
-                  <option value="TNEB Net-Meter Disconnect">🔌 TNEB Net-Meter Disconnect / Sync Error</option>
-                  <option value="Structure & Wiring Check">🌧️ Structure, Earthing or Wiring Inspection</option>
-                  <option value="General Maintenance">🔧 General Annual Maintenance</option>
+                  <option value="Inverter Alert / Red Light">🔴 {t('support.catInverter')}</option>
+                  <option value="Solar Panel Dust Cleaning">🧹 {t('support.catCleaning')}</option>
+                  <option value="Low Unit Generation">⚡ {t('support.catLowGen')}</option>
+                  <option value="TNEB Net-Meter Disconnect">🔌 {t('support.catNetMeter')}</option>
+                  <option value="Structure & Wiring Check">🌧️ {isTa ? 'கட்டமைப்பு, எர்த்திங் & வயரிங் ஆய்வு' : 'Structure, Earthing or Wiring Inspection'}</option>
+                  <option value="General Maintenance">🔧 {isTa ? 'பொது வருடாந்திர பராமரிப்பு' : 'General Annual Maintenance'}</option>
                 </select>
               </div>
 
               <div>
                 <label className="block text-[10px] uppercase font-bold text-slate-500 mb-1">
-                  {isTa ? 'பிரச்சனையின் விவரம்' : 'Issue Description / Notes'} *
+                  {t('support.descriptionLabel')} *
                 </label>
                 <textarea
                   rows="3"
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  placeholder={isTa ? 'எ.கா: இன்வெர்ட்டரில் நேற்று முதல் சிவப்பு விளக்கு ஒளிர்கிறது...' : 'e.g., Inverter showing error code E03 since morning, please send engineer.'}
+                  placeholder={t('support.descriptionPlaceholder')}
                   className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 p-2.5 rounded-xl text-xs text-slate-800 dark:text-white outline-none focus:ring-2 focus:ring-teal-500"
                 ></textarea>
               </div>
 
               <div className="flex items-center justify-between pt-1">
                 <div className="flex items-center space-x-2">
-                  <span className="text-[10px] font-bold text-slate-500 uppercase">{isTa ? 'முன்னுரிமை:' : 'Priority:'}</span>
+                  <span className="text-[10px] font-bold text-slate-500 uppercase">{t('support.priorityLabel')}:</span>
                   <button
                     type="button"
                     onClick={() => setPriority('Normal')}
                     className={`px-2 py-0.5 rounded text-[10px] font-bold ${priority === 'Normal' ? 'bg-teal-600 text-white' : 'bg-slate-200 dark:bg-slate-700 text-slate-600'}`}
                   >
-                    Normal
+                    {t('support.priorityNormal')}
                   </button>
                   <button
                     type="button"
                     onClick={() => setPriority('Urgent')}
                     className={`px-2 py-0.5 rounded text-[10px] font-bold ${priority === 'Urgent' ? 'bg-red-600 text-white' : 'bg-slate-200 dark:bg-slate-700 text-slate-600'}`}
                   >
-                    Urgent
+                    {t('support.priorityUrgent')}
                   </button>
                 </div>
 
@@ -192,7 +195,7 @@ export default function ServiceTicketModal({ isOpen, onClose, customer }) {
                   className="px-4 py-2 bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold rounded-xl shadow-md flex items-center space-x-1.5 transition-all"
                 >
                   <Send className="w-3.5 h-3.5" />
-                  <span>{submitting ? '...' : (isTa ? 'அனுப்புக' : 'Submit Ticket')}</span>
+                  <span>{submitting ? '...' : t('support.submitRequestBtn')}</span>
                 </button>
               </div>
             </form>
@@ -200,7 +203,7 @@ export default function ServiceTicketModal({ isOpen, onClose, customer }) {
 
           {/* TICKET LIST */}
           {loading ? (
-            <div className="py-8 text-center text-xs text-slate-400">Loading tickets...</div>
+            <div className="py-8 text-center text-xs text-slate-400">{t('common.loading')}</div>
           ) : tickets.length === 0 ? (
             <div className="p-6 text-center rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 text-xs text-slate-500">
               <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto mb-2 opacity-80" />
@@ -251,8 +254,6 @@ export default function ServiceTicketModal({ isOpen, onClose, customer }) {
           )}
 
         </div>
-
-      </div>
-    </div>
+    </SolarModalShell>
   );
 }

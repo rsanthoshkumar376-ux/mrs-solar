@@ -1,4 +1,5 @@
 import express from 'express';
+import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import multer from 'multer';
 import path from 'path';
@@ -19,7 +20,15 @@ import {
 } from '../utils/calculations.js';
 import { logAdminAction } from '../utils/logger.js';
 import { runDailyInterestAndPenaltyCheck } from '../utils/scheduler.js';
-import { sendReceiptEmail, testEmailConnection, getEmailConfig } from '../utils/email.js';
+import {
+  sendReceiptEmail,
+  sendInstallationUpdateEmail,
+  sendAccountInvitationEmail,
+  retryFailedEmailDelivery,
+  testEmailConnection,
+  getEmailConfig,
+  VALID_EMAIL_PROVIDERS
+} from '../utils/email.js';
 import { 
   saveDocument, 
   getDocumentFromVault, 
@@ -36,6 +45,20 @@ import {
 } from '../utils/upiConfig.js';
 import { calculateSolarStats, getFormattedDate } from '../utils/solarStats.js';
 import { enrichCustomerWithSubsidy } from '../utils/subsidyHelper.js';
+import { validateBody, validateUploadedFiles } from '../middleware/validate.js';
+import {
+  adminCustomerCreateSchema,
+  adminCustomerEmailUpdateSchema,
+  adminCustomerSubsidyUpdateSchema,
+  adminCustomerUpdateSchema,
+  commissioningChecklistSchema,
+  earlyClosureSchema,
+  markEmiPaidSchema,
+  partialPaymentSchema,
+  partPrepaymentSchema,
+  reconcileCsvBodySchema,
+  solarLogEntrySchema
+} from '../schemas/mrsSolarSchemas.js';
 
 const router = express.Router();
 const __filename = fileURLToPath(import.meta.url);
@@ -298,7 +321,10 @@ router.get('/customers/:id', authenticateToken, authorizeRole(['admin']), async 
 });
 
 // 4. Create Customer
-router.post('/customers', authenticateToken, authorizeRole(['admin']), upload.fields(documentFields), async (req, res) => {
+import { verifyTurnstile } from '../middleware/turnstile.js';
+import { trackBackendAnalytics } from '../utils/posthog.js';
+
+router.post('/customers', authenticateToken, authorizeRole(['admin']), upload.fields(documentFields), verifyTurnstile, validateUploadedFiles({ preset: 'kycDocument', required: false }), validateBody(adminCustomerCreateSchema), async (req, res) => {
   try {
     const rawData = req.body;
 
@@ -342,6 +368,22 @@ router.post('/customers', authenticateToken, authorizeRole(['admin']), upload.fi
     const emiSchedule = generateAmortizationSchedule(loanAmount, monthlyRate, emiDuration, startDate);
     const monthlyEmi = emiSchedule.length > 0 ? emiSchedule[0].emiAmount : 0;
 
+    // Auto-link referral provenance if this customer matches a submitted referral or referralCode
+    const cleanNewMob = String(rawData.mobileNumber || '').replace(/\D/g, '').slice(-10);
+    let linkedReferralCode = rawData.referralCode ? String(rawData.referralCode).trim() : '';
+    let linkedReferrerId = rawData.referredByCustomerId ? String(rawData.referredByCustomerId).trim() : '';
+    let matchedReferralRec = null;
+    try {
+      const allRefs = (await db.find('referrals')) || [];
+      matchedReferralRec = allRefs.find(r => cleanNewMob.length === 10 && String(r.referredMobile || '').replace(/\D/g, '').slice(-10) === cleanNewMob);
+      if (matchedReferralRec) {
+        linkedReferrerId = linkedReferrerId || matchedReferralRec.referrerCustomerId || '';
+        if (!linkedReferralCode && matchedReferralRec.referrerCustomerId) {
+          linkedReferralCode = `MRS-${matchedReferralRec.referrerCustomerId.replace(/[^a-zA-Z0-9]/g, '')}`;
+        }
+      }
+    } catch (refLinkErr) {}
+
     // Create Customer (Mask Aadhaar to store only last 4 digits)
     const customer = await db.create('customers', {
       customerId,
@@ -375,6 +417,8 @@ router.post('/customers', authenticateToken, authorizeRole(['admin']), upload.fi
       solarCost: Number(rawData.solarCost) || 0,
       installationDate: rawData.installationDate || '',
       warrantyDetails: rawData.warrantyDetails || '',
+      referralCode: linkedReferralCode || undefined,
+      referredByCustomerId: linkedReferrerId || undefined,
       solarLogs: [],
       loanAmount,
       downPayment: Number(rawData.downPayment) || 0,
@@ -391,6 +435,10 @@ router.post('/customers', authenticateToken, authorizeRole(['admin']), upload.fi
       latePaymentCharges: 0,
       totalOutstandingAmount: emiSchedule.reduce((sum, e) => sum + e.emiAmount, 0)
     });
+
+    if (matchedReferralRec && matchedReferralRec._id) {
+      db.updateOne('referrals', { _id: matchedReferralRec._id }, { referredCustomerId: customerId }).catch(() => {});
+    }
 
     // Create corresponding Customer User for login (username = fullName, password = mobileNumber)
     const salt = await bcrypt.genSalt(10);
@@ -424,7 +472,7 @@ router.post('/customers', authenticateToken, authorizeRole(['admin']), upload.fi
 });
 
 // 4b. Update Customer Email
-router.put('/customers/:id/email', authenticateToken, authorizeRole(['admin']), async (req, res) => {
+router.put('/customers/:id/email', authenticateToken, authorizeRole(['admin']), validateBody(adminCustomerEmailUpdateSchema), async (req, res) => {
   try {
     const { email } = req.body;
     if (!email || !email.includes('@') || !email.includes('.')) {
@@ -445,7 +493,7 @@ router.put('/customers/:id/email', authenticateToken, authorizeRole(['admin']), 
 });
 
 // 4b.2 Update PM Surya Ghar Subsidy Lifecycle Stage
-router.put('/customers/:id/subsidy', authenticateToken, authorizeRole(['admin']), async (req, res) => {
+router.put('/customers/:id/subsidy', authenticateToken, authorizeRole(['admin']), validateBody(adminCustomerSubsidyUpdateSchema), async (req, res) => {
   try {
     const { stage, applicationNumber, notes, eligibleAmount, stageDates: inputDates } = req.body;
     const stageNum = Number(stage);
@@ -484,6 +532,31 @@ router.put('/customers/:id/subsidy', authenticateToken, authorizeRole(['admin'])
 
     await db.updateOne('customers', { _id: customer._id }, { subsidyDetails: updatedSubsidy });
 
+    const stageLabels = {
+      1: 'PM Surya Ghar Portal Application Submitted',
+      2: 'TNEB Net-Meter Feasibility Approved',
+      3: 'Solar Plant Installation & Commissioning Verified',
+      4: 'Bi-Directional Net-Meter Inspection & Subsidy Claim',
+      5: 'Subsidy Amount Disbursed'
+    };
+    if (customer.email && customer.email.includes('@')) {
+      sendInstallationUpdateEmail({
+        customer,
+        project: {
+          projectId: `SUB-${customer.customerId}`,
+          customerId: customer.customerId,
+          customerName: customer.fullName,
+          capacityKw: customer.solarCapacity,
+          siteAddress: customer.installationAddress || customer.address
+        },
+        stageTitle: stageLabels[stageNum] || `Solar Installation & Subsidy Stage ${stageNum}`,
+        milestoneStatus: stageNum === 5 ? 'Completed' : 'In Progress',
+        completionPct: Math.min(100, stageNum * 20),
+        updateSummary: notes || `Updated installation/subsidy stage to Step ${stageNum}/5.`,
+        updatedBy: req.user?.username || 'MRS SOLAR Operations'
+      }).catch((e) => console.warn('[Email] Subsidy/Installation update note:', e?.message));
+    }
+
     await db.create('audit_logs', {
       action: 'SUBSIDY_STAGE_UPDATE',
       category: 'SUBSIDY',
@@ -492,6 +565,16 @@ router.put('/customers/:id/subsidy', authenticateToken, authorizeRole(['admin'])
       performedBy: req.user.username || 'admin',
       timestamp: new Date().toISOString()
     });
+
+    trackBackendAnalytics({
+      event: 'subsidy_milestone_updated',
+      user: req.user,
+      req,
+      properties: {
+        portal_section: 'owner_admin',
+        subsidy_stage: stageNum
+      }
+    }).catch(() => {});
 
     res.json({
       success: true,
@@ -547,7 +630,7 @@ router.get('/documents/view/:docId', async (req, res) => {
 });
 
 // 5. Edit Customer Details (Owner / Staff Portal)
-router.put('/customers/:id', authenticateToken, authorizeRole(['admin']), upload.fields(documentFields), async (req, res) => {
+router.put('/customers/:id', authenticateToken, authorizeRole(['admin']), upload.fields(documentFields), validateUploadedFiles({ preset: 'kycDocument', required: false }), validateBody(adminCustomerUpdateSchema), async (req, res) => {
   try {
     const rawData = req.body;
     const oldCustomer = (await db.findOne('customers', { _id: req.params.id })) || 
@@ -649,7 +732,7 @@ router.get('/customers/:id/solar-stats', authenticateToken, authorizeRole(['admi
 });
 
 // 5b. Log Daily Solar Generation & Runtime for Customer
-router.post('/customers/:id/solar-log', authenticateToken, authorizeRole(['admin']), async (req, res) => {
+router.post('/customers/:id/solar-log', authenticateToken, authorizeRole(['admin']), validateBody(solarLogEntrySchema), async (req, res) => {
   try {
     const customer = (await db.findOne('customers', { _id: req.params.id })) || 
                      (await db.findOne('customers', { customerId: req.params.id }));
@@ -767,7 +850,7 @@ router.delete('/customers/:id', authenticateToken, authorizeRole(['admin']), asy
 });
 
 // 7. Update Payment (Mark EMI as Paid, record UTR & calculate late fee on-demand)
-router.post('/payments/mark-paid', authenticateToken, authorizeRole(['admin']), async (req, res) => {
+router.post('/payments/mark-paid', authenticateToken, authorizeRole(['admin']), validateBody(markEmiPaidSchema), async (req, res) => {
   const { customerId, emiNumber, paymentDate, remarks, email, utrNumber } = req.body;
 
   if (!customerId || !emiNumber) {
@@ -1023,7 +1106,7 @@ router.post('/payments/send-receipt-email', authenticateToken, authorizeRole(['a
 });
 
 // 7c. Partial Payment on EMI (Integer Paise Precision)
-router.post('/payments/partial-payment', authenticateToken, authorizeRole(['admin']), async (req, res) => {
+router.post('/payments/partial-payment', authenticateToken, authorizeRole(['admin']), validateBody(partialPaymentSchema), async (req, res) => {
   const { customerId, emiNumber, amount, paymentDate, remarks } = req.body;
   if (!customerId || !emiNumber || !amount || Number(amount) <= 0) {
     return res.status(400).json({ message: 'Customer ID, EMI Number, and a positive amount are required' });
@@ -1075,6 +1158,12 @@ router.post('/payments/partial-payment', authenticateToken, authorizeRole(['admi
       read: false
     });
 
+    if (customer.email && customer.email.includes('@')) {
+      sendReceiptEmail(paymentRecord, customer, customer.email).catch((e) =>
+        console.warn('[Email] Partial payment receipt note:', e?.message)
+      );
+    }
+
     invalidateDashboardCache();
     res.json({
       message: paymentSummary.isFullySettled ? `EMI #${emiNumber} fully paid!` : `Partial payment of ₹${amount} recorded for EMI #${emiNumber}.`,
@@ -1110,7 +1199,7 @@ router.get('/loans/payoff-quote/:customerId', authenticateToken, authorizeRole([
 });
 
 // 7e. Early Closure / Foreclosure Settlement
-router.post('/loans/early-closure', authenticateToken, authorizeRole(['admin']), async (req, res) => {
+router.post('/loans/early-closure', authenticateToken, authorizeRole(['admin']), validateBody(earlyClosureSchema), async (req, res) => {
   const { customerId, amountPaid, paymentDate, remarks } = req.body;
   if (!customerId || !amountPaid || Number(amountPaid) <= 0) {
     return res.status(400).json({ message: 'Customer ID and valid payoff amount are required' });
@@ -1157,6 +1246,12 @@ router.post('/loans/early-closure', authenticateToken, authorizeRole(['admin']),
       read: false
     });
 
+    if (customer.email && customer.email.includes('@')) {
+      sendReceiptEmail({ ...paymentRecord, emiNumber: 'FINAL-SETTLEMENT' }, customer, customer.email).catch((e) =>
+        console.warn('[Email] Early closure receipt note:', e?.message)
+      );
+    }
+
     invalidateDashboardCache();
     res.json({
       message: 'Loan successfully foreclosed and settled early!',
@@ -1171,7 +1266,7 @@ router.post('/loans/early-closure', authenticateToken, authorizeRole(['admin']),
 });
 
 // 7f. Part-Prepayment towards Principal (Tenure / EMI reduction)
-router.post('/loans/part-prepayment', authenticateToken, authorizeRole(['admin']), async (req, res) => {
+router.post('/loans/part-prepayment', authenticateToken, authorizeRole(['admin']), validateBody(partPrepaymentSchema), async (req, res) => {
   const { customerId, amount, strategy, paymentDate, remarks } = req.body;
   if (!customerId || !amount || Number(amount) <= 0) {
     return res.status(400).json({ message: 'Customer ID and a positive prepayment amount are required' });
@@ -1222,6 +1317,12 @@ router.post('/loans/part-prepayment', authenticateToken, authorizeRole(['admin']
       type: 'Payment_Received_Cust',
       read: false
     });
+
+    if (customer.email && customer.email.includes('@')) {
+      sendReceiptEmail({ ...paymentRecord, emiNumber: 'PRINCIPAL-PREPAY' }, customer, customer.email).catch((e) =>
+        console.warn('[Email] Part-prepayment receipt note:', e?.message)
+      );
+    }
 
     invalidateDashboardCache();
     res.json({
@@ -1318,7 +1419,7 @@ router.delete('/payments/delete-payment', authenticateToken, authorizeRole(['adm
 });
 
 // 8b. Bank Statement CSV Reconciler (Match by Amount + UTR or Narration)
-router.post('/reconcile-bank-csv', authenticateToken, authorizeRole(['admin']), upload.single('csvFile'), async (req, res) => {
+router.post('/reconcile-bank-csv', authenticateToken, authorizeRole(['admin']), upload.single('csvFile'), validateUploadedFiles({ preset: 'csvStatement', required: true, requiredMessage: 'Please upload a bank statement CSV file.' }), validateBody(reconcileCsvBodySchema), async (req, res) => {
   try {
     if (!req.file || !req.file.buffer) {
       return res.status(400).json({ message: 'Please upload a bank statement CSV file.' });
@@ -1611,17 +1712,22 @@ router.delete('/audit-logs', authenticateToken, authorizeRole(['admin']), async 
   }
 });
 
-// 9b. Email Settings & Diagnostics
+// 9b. Email Settings, Active Provider Selection, Delivery Logs & Diagnostics
 router.get('/email-settings', authenticateToken, authorizeRole(['admin']), async (req, res) => {
   try {
     const config = await getEmailConfig();
     const isRender = process.env.RENDER === 'true' || !!process.env.RENDER_SERVICE_ID || !!process.env.RENDER_EXTERNAL_URL;
 
     res.json({
+      selectedProvider: config.selectedProvider,
+      availableProviders: VALID_EMAIL_PROVIDERS,
+      fallbackEnabled: config.fallbackEnabled,
       activeMethod: config.activeMethod,
       relayUrl: config.relayUrl,
       brevoApiKeyMasked: config.brevoApiKey ? `${config.brevoApiKey.slice(0, 8)}...${config.brevoApiKey.slice(-4)}` : '',
       resendApiKeyMasked: config.resendApiKey ? `${config.resendApiKey.slice(0, 8)}...${config.resendApiKey.slice(-4)}` : '',
+      resendFromEmail: config.resendFromEmail,
+      resendWebhookSecretConfigured: config.resendWebhookSecretConfigured,
       senderEmail: config.senderEmail,
       isRender
     });
@@ -1633,15 +1739,41 @@ router.get('/email-settings', authenticateToken, authorizeRole(['admin']), async
 
 router.post('/email-settings', authenticateToken, authorizeRole(['admin']), async (req, res) => {
   try {
-    const { relayUrl, brevoApiKey, resendApiKey, senderEmail } = req.body;
+    const {
+      provider,
+      fallbackEnabled,
+      relayUrl,
+      brevoApiKey,
+      resendApiKey,
+      resendFromEmail,
+      clearBrevoKey,
+      clearResendKey,
+      senderEmail
+    } = req.body;
     let existing = await db.findOne('settings', { key: 'email' });
+
+    const cleanProvider =
+      typeof provider === 'string' && VALID_EMAIL_PROVIDERS.includes(provider.trim().toLowerCase())
+        ? provider.trim().toLowerCase()
+        : (existing?.provider || '');
+
+    const resolvedBrevo = clearBrevoKey
+      ? ''
+      : (typeof brevoApiKey === 'string' && brevoApiKey.trim() ? brevoApiKey.trim() : (existing?.brevoApiKey || ''));
+
+    const resolvedResend = clearResendKey
+      ? ''
+      : (typeof resendApiKey === 'string' && resendApiKey.trim() ? resendApiKey.trim() : (existing?.resendApiKey || ''));
 
     const updatedData = {
       key: 'email',
+      provider: cleanProvider,
+      fallbackEnabled: typeof fallbackEnabled === 'boolean' ? fallbackEnabled : (existing?.fallbackEnabled ?? true),
       relayUrl: typeof relayUrl === 'string' ? relayUrl.trim() : (existing?.relayUrl || ''),
-      brevoApiKey: typeof brevoApiKey === 'string' ? brevoApiKey.trim() : (existing?.brevoApiKey || ''),
-      resendApiKey: typeof resendApiKey === 'string' ? resendApiKey.trim() : (existing?.resendApiKey || ''),
-      senderEmail: typeof senderEmail === 'string' ? senderEmail.trim() : (existing?.senderEmail || 'mrsassociates19@gmail.com')
+      brevoApiKey: resolvedBrevo,
+      resendApiKey: resolvedResend,
+      resendFromEmail: typeof resendFromEmail === 'string' ? resendFromEmail.trim() : (existing?.resendFromEmail || ''),
+      senderEmail: typeof senderEmail === 'string' && senderEmail.trim() ? senderEmail.trim() : (existing?.senderEmail || 'mrsassociates19@gmail.com')
     };
 
     if (existing) {
@@ -1651,13 +1783,18 @@ router.post('/email-settings', authenticateToken, authorizeRole(['admin']), asyn
     }
 
     await logAdminAction(req.user.username, 'UPDATE_EMAIL_SETTINGS', 'SYSTEM', {
+      selectedProvider: updatedData.provider || 'auto',
+      fallbackEnabled: updatedData.fallbackEnabled,
       hasRelay: !!updatedData.relayUrl,
-      hasBrevo: !!updatedData.brevoApiKey
+      hasBrevo: !!updatedData.brevoApiKey,
+      hasResend: !!updatedData.resendApiKey
     });
 
     const refreshedConfig = await getEmailConfig();
     res.json({ 
       message: 'Email settings successfully updated and applied!',
+      selectedProvider: refreshedConfig.selectedProvider,
+      fallbackEnabled: refreshedConfig.fallbackEnabled,
       activeMethod: refreshedConfig.activeMethod
     });
   } catch (err) {
@@ -1667,7 +1804,7 @@ router.post('/email-settings', authenticateToken, authorizeRole(['admin']), asyn
 });
 
 router.post('/email-settings/test', authenticateToken, authorizeRole(['admin']), async (req, res) => {
-  const { targetEmail } = req.body;
+  const { targetEmail, providerOverride } = req.body;
   const emailToSend = String(targetEmail || 'rsanthoshkumar376@gmail.com').trim();
 
   if (!emailToSend || !emailToSend.includes('@') || !emailToSend.includes('.')) {
@@ -1675,9 +1812,15 @@ router.post('/email-settings/test', authenticateToken, authorizeRole(['admin']),
   }
 
   try {
-    const diagnostic = await testEmailConnection(emailToSend);
+    const diagnostic = await testEmailConnection(emailToSend, {
+      providerOverride: typeof providerOverride === 'string' ? providerOverride : undefined
+    });
     if (diagnostic.success) {
-      await logAdminAction(req.user.username, 'TEST_EMAIL_SUCCESS', 'SYSTEM', { targetEmail: emailToSend, method: diagnostic.method });
+      await logAdminAction(req.user.username, 'TEST_EMAIL_SUCCESS', 'SYSTEM', {
+        targetEmail: emailToSend,
+        method: diagnostic.method,
+        fallbackUsed: Boolean(diagnostic.fallbackUsed)
+      });
       res.json({
         success: true,
         message: `Test email successfully delivered to ${emailToSend} via ${diagnostic.method} in ${diagnostic.durationMs}ms!`,
@@ -1693,6 +1836,140 @@ router.post('/email-settings/test', authenticateToken, authorizeRole(['admin']),
   } catch (err) {
     console.error('Test email error:', err);
     res.status(500).json({ message: `Test email error: ${err.message}` });
+  }
+});
+
+// 9c. Email Delivery Status & Failure Logs (Owner Only)
+router.get('/email-logs', authenticateToken, authorizeRole(['admin']), async (req, res) => {
+  try {
+    const { status, provider, templateType, search } = req.query;
+    const allLogs = (await db.find('email_notifications')) || [];
+    let filtered = [...allLogs].sort((a, b) => new Date(b.sentAt || 0) - new Date(a.sentAt || 0));
+
+    if (status && status !== 'all') {
+      filtered = filtered.filter((l) => String(l.deliveryStatus || '').toLowerCase() === String(status).toLowerCase());
+    }
+    if (provider && provider !== 'all') {
+      filtered = filtered.filter((l) => String(l.providerUsed || '').toLowerCase() === String(provider).toLowerCase());
+    }
+    if (templateType && templateType !== 'all') {
+      filtered = filtered.filter((l) => String(l.templateType || '').toUpperCase() === String(templateType).toUpperCase());
+    }
+    if (search && String(search).trim()) {
+      const q = String(search).trim().toLowerCase();
+      filtered = filtered.filter((l) =>
+        String(l.recipientEmail || '').toLowerCase().includes(q) ||
+        String(l.recipientName || '').toLowerCase().includes(q) ||
+        String(l.targetId || '').toLowerCase().includes(q) ||
+        String(l.subject || '').toLowerCase().includes(q) ||
+        String(l.logId || '').toLowerCase().includes(q)
+      );
+    }
+
+    const summary = {
+      total: allLogs.length,
+      sent: allLogs.filter((l) => l.deliveryStatus === 'sent').length,
+      delivered: allLogs.filter((l) => l.deliveryStatus === 'delivered').length,
+      failed: allLogs.filter((l) => l.deliveryStatus === 'failed').length,
+      bounced: allLogs.filter((l) => l.deliveryStatus === 'bounced' || l.deliveryStatus === 'complained').length,
+      delayed: allLogs.filter((l) => l.deliveryStatus === 'delayed').length,
+      fallbackUsed: allLogs.filter((l) => Boolean(l.fallbackUsed)).length
+    };
+
+    const sanitizedLogs = filtered.slice(0, 150).map(({ replayPayload, ...safeLog }) => safeLog);
+    res.json({ summary, logs: sanitizedLogs });
+  } catch (err) {
+    console.error('Fetch email logs error:', err);
+    res.status(500).json({ message: 'Failed to fetch email delivery logs' });
+  }
+});
+
+router.post('/email-logs/:id/retry', authenticateToken, authorizeRole(['admin']), async (req, res) => {
+  try {
+    const result = await retryFailedEmailDelivery(req.params.id);
+    if (!result.found) {
+      return res.status(404).json({ success: false, message: result.message });
+    }
+    if (result.duplicateBlocked) {
+      return res.status(409).json({ success: false, message: result.message });
+    }
+    if (!result.success) {
+      return res.status(502).json({ success: false, message: result.error || result.message || 'Retry delivery failed' });
+    }
+    await logAdminAction(req.user.username, 'RETRY_EMAIL_DELIVERY', req.params.id, {
+      method: result.method,
+      messageId: result.messageId
+    });
+    res.json({ success: true, ...result });
+  } catch (err) {
+    console.error('Retry email delivery error:', err);
+    res.status(500).json({ success: false, message: 'Error retrying email delivery' });
+  }
+});
+
+// 9d. Send / Resend Customer Account Activation Invite from Owner Portal (Zero Plaintext Passwords)
+router.post('/customers/:id/send-invite', authenticateToken, authorizeRole(['admin']), async (req, res) => {
+  try {
+    const customer =
+      (await db.findOne('customers', { _id: req.params.id })) ||
+      (await db.findOne('customers', { customerId: req.params.id }));
+
+    if (!customer) {
+      return res.status(404).json({ message: 'Customer not found' });
+    }
+
+    const recipient = String(req.body?.email || customer.email || '').trim().toLowerCase();
+    if (!recipient || !recipient.includes('@') || !recipient.includes('.')) {
+      return res.status(400).json({ message: 'Valid customer email is required to send invitation.' });
+    }
+
+    if (recipient !== customer.email) {
+      await db.updateOne('customers', { _id: customer._id }, { email: recipient });
+    }
+
+    const activationToken = crypto.randomBytes(32).toString('hex');
+    const nowIso = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+
+    await db.create('account_invitations', {
+      token: activationToken,
+      invitationType: 'customer',
+      targetId: customer.customerId,
+      fullName: customer.fullName,
+      email: recipient,
+      mobileNumber: customer.mobileNumber,
+      createdById: req.user?.username || 'admin',
+      createdByName: req.user?.fullName || 'MRS SOLAR Owner',
+      createdByRole: 'Owner',
+      status: 'pending',
+      expiresAt,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    });
+
+    const emailResult = await sendAccountInvitationEmail({
+      to: recipient,
+      fullName: customer.fullName,
+      category: 'Customer',
+      registrationId: customer.customerId,
+      activationToken,
+      invitedByName: req.user?.fullName || 'MRS SOLAR Owner',
+      invitedByRole: 'Owner',
+      systemCapacity: customer.solarCapacity,
+      district: customer.district
+    });
+
+    res.json({
+      success: emailResult.success !== false,
+      message:
+        emailResult.success !== false
+          ? `Account activation invitation sent to ${recipient}`
+          : `Failed to send invitation: ${emailResult.error || emailResult.reason}`,
+      delivery: emailResult
+    });
+  } catch (err) {
+    console.error('Owner send customer invite error:', err);
+    res.status(500).json({ message: 'Failed to send customer invitation' });
   }
 });
 
@@ -2088,7 +2365,7 @@ router.post('/backup/restore', authenticateToken, authorizeRole(['admin']), asyn
 });
 
 // 13. Import & Restore Database from local JSON File
-router.post('/backup/import-json', authenticateToken, authorizeRole(['admin']), upload.single('backupFile'), async (req, res) => {
+router.post('/backup/import-json', authenticateToken, authorizeRole(['admin']), upload.single('backupFile'), validateUploadedFiles({ preset: 'jsonBackup', required: true, requiredMessage: 'No backup file uploaded' }), async (req, res) => {
   try {
     if (!req.file) {
       return res.status(400).json({ message: 'No backup file uploaded' });
@@ -2209,7 +2486,7 @@ router.put('/tickets/:id', authenticateToken, authorizeRole(['admin']), async (r
 });
 
 // Technician / Owner Roof Commissioning Checklist Sign-off
-router.post('/customers/:id/commissioning-checklist', authenticateToken, authorizeRole(['admin']), async (req, res) => {
+router.post('/customers/:id/commissioning-checklist', authenticateToken, authorizeRole(['admin']), validateBody(commissioningChecklistSchema), async (req, res) => {
   try {
     const { checklist, signatureName, notes } = req.body;
     const customer = (await db.findOne('customers', { _id: req.params.id })) ||
@@ -2247,6 +2524,24 @@ router.post('/customers/:id/commissioning-checklist', authenticateToken, authori
     });
 
     await logAdminAction(req.user.username, 'COMMISSIONING_CHECKLIST_SIGNED', customer.customerId, commissioningRecord);
+
+    if (customer.email && customer.email.includes('@')) {
+      sendInstallationUpdateEmail({
+        customer,
+        project: {
+          projectId: `COMM-${customer.customerId}`,
+          customerId: customer.customerId,
+          customerName: customer.fullName,
+          capacityKw: customer.solarCapacity,
+          siteAddress: customer.installationAddress || customer.address
+        },
+        stageTitle: 'Solar Plant Commissioning Sign-Off & Inspection',
+        milestoneStatus: 'Completed',
+        completionPct: 100,
+        updateSummary: notes || 'Your rooftop solar installation commissioning checklist has been signed off and verified.',
+        updatedBy: commissioningRecord.signatureName || req.user.username || 'Field Engineer'
+      }).catch((e) => console.warn('[Email] Commissioning update note:', e?.message));
+    }
 
     res.json({
       success: true,

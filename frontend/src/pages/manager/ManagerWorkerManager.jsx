@@ -7,6 +7,7 @@ import {
   Send, KeyRound, Wrench, ChevronDown, Check, X, Shield,
   Users, Award, DollarSign, Calendar
 } from 'lucide-react';
+import TurnstileWidget from '../../components/TurnstileWidget.jsx';
 
 export default function ManagerWorkerManager() {
   const [lang, setLang] = useState(getLanguage);
@@ -29,6 +30,8 @@ export default function ManagerWorkerManager() {
   const [actionLoading, setActionLoading] = useState(false);
   const [successMsg, setSuccessMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const [workerTurnstileToken, setWorkerTurnstileToken] = useState('');
+  const [workerTurnstileReset, setWorkerTurnstileReset] = useState(0);
 
   // New Worker Form State
   const [formData, setFormData] = useState({
@@ -70,12 +73,20 @@ export default function ManagerWorkerManager() {
 
   const handleAddWorkerSubmit = async (e) => {
     e.preventDefault();
+    if (!workerTurnstileToken) {
+      setErrorMsg(isTa ? 'தயவுசெய்து பாதுகாப்பு சரிபார்ப்பு முடியும் வரை காத்திருக்கவும்.' : 'Security verification is still running or failed. Please retry.');
+      return;
+    }
     setActionLoading(true);
     setErrorMsg('');
     setSuccessMsg('');
 
     try {
-      const res = await api.post('/manager/workers', formData);
+      const res = await api.post(
+        '/manager/workers',
+        { ...formData, turnstileToken: workerTurnstileToken },
+        { headers: { 'x-turnstile-token': workerTurnstileToken } }
+      );
       setSuccessMsg(res.data.message || 'Worker registered successfully!');
       
       setFormData({
@@ -95,8 +106,10 @@ export default function ManagerWorkerManager() {
       setViewMode('list');
       fetchWorkers();
     } catch (err) {
-      setErrorMsg(err.response?.data?.message || 'Failed to register worker');
+      setErrorMsg(err.response?.data?.error || err.response?.data?.message || 'Failed to register worker');
     } finally {
+      setWorkerTurnstileToken('');
+      setWorkerTurnstileReset((prev) => prev + 1);
       setActionLoading(false);
     }
   };
@@ -363,6 +376,16 @@ export default function ManagerWorkerManager() {
                 className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs text-slate-800 dark:text-slate-200 outline-none focus:border-teal-500"
               />
             </div>
+
+            <TurnstileWidget
+              appearance="interaction-only"
+              action="manager_worker_register"
+              compact
+              resetTrigger={workerTurnstileReset}
+              onVerify={(tok) => setWorkerTurnstileToken(tok)}
+              onExpire={() => setWorkerTurnstileToken('')}
+              onError={(msg) => setErrorMsg(msg || 'Security verification failed. Please retry.')}
+            />
 
             <div className="flex items-center justify-end space-x-3 pt-3 border-t border-slate-100 dark:border-slate-800">
               <button

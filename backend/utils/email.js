@@ -1,11 +1,24 @@
+import crypto from 'crypto';
 import nodemailer from 'nodemailer';
+import { Resend } from 'resend';
 import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dns from 'dns';
 import { db } from '../database/db.js';
+import {
+  renderAccountActivatedTemplate,
+  renderAvailabilityAlertTemplate,
+  renderCustomerInvitationTemplate,
+  renderEmiDueReminderTemplate,
+  renderInstallationUpdateTemplate,
+  renderPasswordChangedTemplate,
+  renderPasswordResetTemplate,
+  renderPaymentReceiptTemplate,
+  renderWorkerInvitationTemplate
+} from './emailTemplates.js';
 
-// Force IPv4 first to prevent ENETUNREACH errors on cloud host (Render)
+// Force IPv4 first to prevent ENETUNREACH errors on cloud hosts
 if (dns.setDefaultResultOrder) {
   dns.setDefaultResultOrder('ipv4first');
 }
@@ -15,41 +28,174 @@ const __dirname = path.dirname(__filename);
 dotenv.config({ path: path.join(__dirname, '..', '.env') });
 dotenv.config();
 
+export const VALID_EMAIL_PROVIDERS = ['auto', 'resend', 'gmail', 'relay', 'brevo'];
+
+const EMAIL_LOG_COLLECTION = 'email_notifications';
+const MAX_EMAIL_LOGS = 500;
+const inFlightDeliveries = new Map();
+
+function normalizeProvider(raw) {
+  const val = String(raw || '').trim().toLowerCase();
+  if (val === 'smtp' || val === 'nodemailer' || val === 'gmail_smtp') return 'gmail';
+  if (VALID_EMAIL_PROVIDERS.includes(val)) return val;
+  return 'auto';
+}
+
+function sanitizeIdempotencyKey(rawKey) {
+  if (!rawKey) return `eml-${crypto.randomUUID()}`;
+  return String(rawKey)
+    .trim()
+    .replace(/[^a-zA-Z0-9._:/@-]/g, '_')
+    .slice(0, 250);
+}
+
+function formatProviderDisplayName(channelKey) {
+  switch (channelKey) {
+    case 'resend':
+      return 'Resend HTTPS API';
+    case 'relay':
+      return 'Google Apps Script HTTPS Relay';
+    case 'brevo':
+      return 'Brevo HTTPS API';
+    case 'gmail':
+    default:
+      return 'Direct Gmail SMTP';
+  }
+}
+
+function redactSensitiveText(text) {
+  if (!text) return '';
+  return String(text)
+    .replace(/re_[A-Za-z0-9_]{8,}/g, '[REDACTED_RESEND_KEY]')
+    .replace(/xkeysib-[A-Za-z0-9-]{8,}/g, '[REDACTED_BREVO_KEY]')
+    .replace(/whsec_[A-Za-z0-9+/=]{6,}/g, '[REDACTED_WEBHOOK_SECRET]')
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
+    .slice(0, 400);
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function getAppBaseUrl(baseUrl) {
+  return (baseUrl || process.env.APP_URL || process.env.FRONTEND_URL || 'https://mrs-solar-yj6e.vercel.app').replace(/\/$/, '');
+}
+
 /**
- * Retrieve dynamic email configurations from database settings with process.env fallback
+ * Retrieve dynamic email configurations from database settings with process.env override/fallback.
  */
-export async function getEmailConfig() {
+export async function getEmailConfig({ providerOverride } = {}) {
   let dbConfig = null;
   try {
     dbConfig = await db.findOne('settings', { key: 'email' });
-  } catch (e) {
+  } catch {
     // Database query fallback
   }
 
   const relayUrl = (dbConfig?.relayUrl || process.env.GMAIL_RELAY_URL || '').trim();
   const brevoApiKey = (dbConfig?.brevoApiKey || process.env.BREVO_API_KEY || '').trim();
   const resendApiKey = (dbConfig?.resendApiKey || process.env.RESEND_API_KEY || '').trim();
+  const resendFromEmail = (
+    dbConfig?.resendFromEmail ||
+    process.env.RESEND_FROM_EMAIL ||
+    'MRS Associates Solar <onboarding@resend.dev>'
+  ).trim();
   const senderEmail = (dbConfig?.senderEmail || process.env.EMAIL_USER || 'mrsassociates19@gmail.com').trim();
   const rawPass = process.env.EMAIL_PASS || process.env.GMAIL_APP_PASSWORD || 'vapjyjdezglprkbp';
   const senderPass = typeof rawPass === 'string' ? rawPass.replace(/\s+/g, '') : 'vapjyjdezglprkbp';
+  const hasGmailPassConfigured = Boolean((process.env.EMAIL_PASS || process.env.GMAIL_APP_PASSWORD || '').trim());
 
-  let activeMethod = 'Direct Gmail SMTP';
-  if (relayUrl) activeMethod = 'Google Apps Script HTTPS Relay';
-  else if (brevoApiKey) activeMethod = 'Brevo HTTPS API';
-  else if (resendApiKey) activeMethod = 'Resend HTTPS API';
+  const envProvider = process.env.EMAIL_PROVIDER ? normalizeProvider(process.env.EMAIL_PROVIDER) : '';
+  const dbProvider = dbConfig?.provider ? normalizeProvider(dbConfig.provider) : '';
+  const selectedProvider = normalizeProvider(
+    providerOverride || envProvider || dbProvider || 'auto'
+  );
+
+  const fallbackEnabled =
+    process.env.EMAIL_FALLBACK_ENABLED !== 'false' && dbConfig?.fallbackEnabled !== false;
+
+  const channelPlan = resolveChannelPlan({
+    selectedProvider,
+    fallbackEnabled,
+    relayUrl,
+    resendApiKey,
+    brevoApiKey
+  });
+
+  const primaryChannel = channelPlan[0] || 'gmail';
+  const activeMethod = formatProviderDisplayName(primaryChannel);
 
   return {
+    selectedProvider,
+    fallbackEnabled,
+    channelPlan,
     relayUrl,
     brevoApiKey,
     resendApiKey,
+    resendFromEmail,
+    resendWebhookSecretConfigured: Boolean((process.env.RESEND_WEBHOOK_SECRET || '').trim()),
     senderEmail,
     senderPass,
+    hasGmailPassConfigured,
     activeMethod
   };
 }
 
+export function resolveChannelPlan({
+  selectedProvider = 'auto',
+  fallbackEnabled = true,
+  relayUrl = '',
+  resendApiKey = '',
+  brevoApiKey = ''
+} = {}) {
+  const availableOptional = [];
+  if (resendApiKey) availableOptional.push('resend');
+  if (relayUrl) availableOptional.push('relay');
+  if (brevoApiKey) availableOptional.push('brevo');
+
+  let plan = [];
+
+  if (selectedProvider === 'resend') {
+    plan.push('resend');
+    if (fallbackEnabled) {
+      if (relayUrl) plan.push('relay');
+      if (brevoApiKey) plan.push('brevo');
+      plan.push('gmail');
+    }
+  } else if (selectedProvider === 'gmail') {
+    if (relayUrl) plan.push('relay');
+    plan.push('gmail');
+    if (fallbackEnabled) {
+      if (resendApiKey) plan.push('resend');
+      if (brevoApiKey) plan.push('brevo');
+    }
+  } else if (selectedProvider === 'relay') {
+    if (relayUrl) plan.push('relay');
+    if (fallbackEnabled) {
+      if (resendApiKey) plan.push('resend');
+      if (brevoApiKey) plan.push('brevo');
+      plan.push('gmail');
+    }
+  } else if (selectedProvider === 'brevo') {
+    if (brevoApiKey) plan.push('brevo');
+    if (fallbackEnabled) {
+      if (resendApiKey) plan.push('resend');
+      if (relayUrl) plan.push('relay');
+      plan.push('gmail');
+    }
+  } else {
+    // 'auto' mode: HTTPS relays / APIs first, Direct Gmail SMTP preserved as reliable fallback
+    if (relayUrl) plan.push('relay');
+    if (resendApiKey) plan.push('resend');
+    if (brevoApiKey) plan.push('brevo');
+    plan.push('gmail');
+  }
+
+  return Array.from(new Set(plan));
+}
+
 /**
- * Sends email via Google Apps Script Web App HTTPS Relay (Port 443 — Immune to Render firewall)
+ * Sends email via Google Apps Script Web App HTTPS Relay (Port 443)
  */
 async function sendViaGoogleRelay(relayUrl, mailOptions) {
   const controller = new AbortController();
@@ -79,24 +225,35 @@ async function sendViaGoogleRelay(relayUrl, mailOptions) {
     }
 
     if (res.ok && (data.success || text.includes('success'))) {
-      return { success: true, method: 'Google Apps Script HTTPS Relay', messageId: data.messageId || 'GMAIL-APPS-SCRIPT' };
-    } else {
-      if (text.includes('Terms of Service') || text.includes('violation of our Terms of Service')) {
-        throw new Error('Google flagged this Apps Script URL (Terms of Service restriction). Use Brevo API Key instead or deploy new script with GmailApp.');
-      }
-      throw new Error(data.error || `Relay returned status ${res.status}: ${text.slice(0, 120)}`);
+      return {
+        success: true,
+        providerKey: 'relay',
+        method: 'Google Apps Script HTTPS Relay',
+        messageId: data.messageId || `RELAY-${Date.now()}`
+      };
     }
+
+    const err = new Error(
+      text.includes('Terms of Service')
+        ? 'Google Apps Script URL restricted. Falling back to next mail channel.'
+        : data.error || `Relay returned status ${res.status}: ${text.slice(0, 120)}`
+    );
+    err.retryable = res.status >= 500 || res.status === 429;
+    throw err;
   } catch (err) {
     clearTimeout(timeoutId);
     if (err.name === 'AbortError') {
-      throw new Error('Google Apps Script relay timed out after 12s');
+      const timeoutErr = new Error('Google Apps Script relay timed out after 12s');
+      timeoutErr.retryable = true;
+      throw timeoutErr;
     }
+    if (err.retryable === undefined) err.retryable = true;
     throw err;
   }
 }
 
 /**
- * Sends email via Brevo (Sendinblue) HTTP API (Port 443 — Free 300 emails/day)
+ * Sends email via Brevo HTTP API (Port 443)
  */
 async function sendViaBrevo(apiKey, senderEmail, mailOptions) {
   const controller = new AbortController();
@@ -106,7 +263,7 @@ async function sendViaBrevo(apiKey, senderEmail, mailOptions) {
     const res = await fetch('https://api.brevo.com/v3/smtp/email', {
       method: 'POST',
       headers: {
-        'Accept': 'application/json',
+        Accept: 'application/json',
         'Content-Type': 'application/json',
         'api-key': apiKey
       },
@@ -114,7 +271,8 @@ async function sendViaBrevo(apiKey, senderEmail, mailOptions) {
         sender: { name: 'MRS Associates Solar', email: senderEmail || 'mrsassociates19@gmail.com' },
         to: [{ email: mailOptions.to }],
         subject: mailOptions.subject,
-        htmlContent: mailOptions.html
+        htmlContent: mailOptions.html,
+        textContent: mailOptions.text || undefined
       }),
       signal: controller.signal
     });
@@ -122,56 +280,142 @@ async function sendViaBrevo(apiKey, senderEmail, mailOptions) {
 
     const data = await res.json().catch(() => ({}));
     if (res.status === 201 || res.status === 200) {
-      return { success: true, method: 'Brevo HTTPS API', messageId: data.messageId || 'BREVO-API' };
-    } else {
-      throw new Error(data.message || `Brevo returned HTTP ${res.status}`);
+      return {
+        success: true,
+        providerKey: 'brevo',
+        method: 'Brevo HTTPS API',
+        messageId: data.messageId || `BREVO-${Date.now()}`
+      };
     }
+
+    const err = new Error(data.message || `Brevo returned HTTP ${res.status}`);
+    err.statusCode = res.status;
+    err.retryable = res.status === 429 || res.status >= 500;
+    throw err;
   } catch (err) {
     clearTimeout(timeoutId);
+    if (err.retryable === undefined) err.retryable = true;
     throw err;
   }
 }
 
 /**
- * Sends email via Resend HTTP API (Port 443)
+ * Sends email via official Resend SDK / HTTPS API with Idempotency-Key support.
  */
-async function sendViaResend(apiKey, mailOptions) {
+async function sendViaResend(apiKey, mailOptions, config, meta = {}) {
+  if (!apiKey) {
+    const missingErr = new Error('RESEND_API_KEY is not configured');
+    missingErr.statusCode = 401;
+    missingErr.retryable = false;
+    throw missingErr;
+  }
+
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 10000);
 
+  const fromAddress =
+    mailOptions.resendFrom ||
+    config.resendFromEmail ||
+    'MRS Associates Solar <onboarding@resend.dev>';
+
+  const payload = {
+    from: fromAddress,
+    to: Array.isArray(mailOptions.to) ? mailOptions.to : [mailOptions.to],
+    subject: mailOptions.subject,
+    html: mailOptions.html
+  };
+  if (mailOptions.text) payload.text = mailOptions.text;
+  if (config.senderEmail && config.senderEmail.includes('@')) {
+    payload.replyTo = config.senderEmail;
+  }
+  if (meta.templateType) {
+    payload.tags = [
+      { name: 'template', value: String(meta.templateType).toLowerCase().replace(/[^a-z0-9_-]/g, '_').slice(0, 64) }
+    ];
+  }
+
+  const requestOptions = {
+    signal: controller.signal
+  };
+  if (meta.idempotencyKey) {
+    requestOptions.idempotencyKey = sanitizeIdempotencyKey(meta.idempotencyKey);
+  }
+
   try {
-    const res = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${apiKey}`,
+    let data = null;
+    let error = null;
+
+    if (typeof meta.resendFetchFn === 'function') {
+      const headers = {
+        Authorization: `Bearer ${apiKey}`,
         'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        from: 'MRS Associates <onboarding@resend.dev>',
-        to: [mailOptions.to],
-        subject: mailOptions.subject,
-        html: mailOptions.html
-      }),
-      signal: controller.signal
-    });
+      };
+      if (requestOptions.idempotencyKey) {
+        headers['Idempotency-Key'] = requestOptions.idempotencyKey;
+      }
+      const res = await meta.resendFetchFn('https://api.resend.com/emails', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+        signal: controller.signal
+      });
+      const parsed = await res.json().catch(() => ({}));
+      if (res.ok) {
+        data = parsed;
+      } else {
+        error = { statusCode: res.status, message: parsed.message || `Resend returned HTTP ${res.status}` };
+      }
+    } else {
+      const resendClient = new Resend(apiKey);
+      const response = await resendClient.emails.send(payload, requestOptions);
+      data = response?.data || null;
+      error = response?.error || null;
+    }
+
     clearTimeout(timeoutId);
 
-    const data = await res.json().catch(() => ({}));
-    if (res.ok) {
-      return { success: true, method: 'Resend HTTPS API', messageId: data.id || 'RESEND-API' };
-    } else {
-      throw new Error(data.message || `Resend returned HTTP ${res.status}`);
+    if (error) {
+      const statusCode = Number(error.statusCode) || 0;
+      const err = new Error(error.message || `Resend returned HTTP ${statusCode || 'error'}`);
+      err.statusCode = statusCode;
+      err.retryable = !statusCode || statusCode === 429 || statusCode >= 500;
+      throw err;
     }
+
+    return {
+      success: true,
+      providerKey: 'resend',
+      method: 'Resend HTTPS API',
+      messageId: data?.id || `RESEND-${Date.now()}`
+    };
   } catch (err) {
     clearTimeout(timeoutId);
+    if (err.name === 'AbortError') {
+      const timeoutErr = new Error('Resend API request timed out after 10s');
+      timeoutErr.retryable = true;
+      throw timeoutErr;
+    }
+    if (err.retryable === undefined) {
+      err.retryable = !err.statusCode || err.statusCode === 429 || err.statusCode >= 500;
+    }
     throw err;
   }
 }
 
 /**
- * Sends email via Direct SMTP (Gmail) with short timeouts so it never freezes
+ * Sends email via Direct SMTP (Gmail Nodemailer) with short timeouts so it never hangs.
  */
-async function sendViaDirectSmtp(mailOptions, config) {
+async function sendViaDirectSmtp(mailOptions, config, meta = {}) {
+  if (typeof meta.smtpTransportFn === 'function') {
+    const info = await meta.smtpTransportFn(mailOptions, config);
+    return {
+      success: true,
+      providerKey: 'gmail',
+      method: 'Direct Gmail SMTP (Mock/Injected)',
+      messageId: info?.messageId || `SMTP-${Date.now()}`
+    };
+  }
+
   const attempts = [
     { port: 465, secure: true, name: 'Port 465 SSL' },
     { port: 587, secure: false, name: 'Port 587 TLS' }
@@ -192,8 +436,19 @@ async function sendViaDirectSmtp(mailOptions, config) {
         tls: { rejectUnauthorized: false }
       });
 
-      const info = await transporter.sendMail(mailOptions);
-      return { success: true, method: `Direct SMTP (${tier.name})`, messageId: info.messageId };
+      const info = await transporter.sendMail({
+        from: mailOptions.from || `"MRS Associates Solar" <${config.senderEmail}>`,
+        to: mailOptions.to,
+        subject: mailOptions.subject,
+        html: mailOptions.html,
+        text: mailOptions.text
+      });
+      return {
+        success: true,
+        providerKey: 'gmail',
+        method: `Direct Gmail SMTP (${tier.name})`,
+        messageId: info.messageId || `SMTP-${Date.now()}`
+      };
     } catch (err) {
       lastErr = err;
       console.warn(`[Email] Direct SMTP attempt (${tier.name}) error:`, err.message);
@@ -202,74 +457,497 @@ async function sendViaDirectSmtp(mailOptions, config) {
 
   let errMsg = lastErr ? lastErr.message : 'SMTP connection failed';
   if (errMsg.includes('timeout') || errMsg.includes('ETIMEDOUT') || errMsg.includes('ESOCKETTIMEDOUT') || errMsg.includes('ENETUNREACH')) {
-    errMsg = 'Cloud host (Render) blocked outbound SMTP (Ports 465/587). Please activate Brevo API or Google Apps Script in Email Settings.';
+    errMsg = 'Cloud host blocked outbound SMTP (Ports 465/587). Use Resend API, Brevo API, or Google Apps Script Relay.';
   } else if (errMsg.includes('534-5.7.9') || errMsg.includes('Invalid login') || errMsg.includes('Username and Password not accepted')) {
-    errMsg = 'Google blocked login: 16-character App Password required.';
+    errMsg = 'Google blocked SMTP login: 16-character Gmail App Password required.';
   }
 
-  throw new Error(errMsg);
+  const smtpErr = new Error(errMsg);
+  smtpErr.retryable = false; // Both 465 and 587 were already tried
+  throw smtpErr;
+}
+
+async function upsertEmailDeliveryLog(logData) {
+  try {
+    const existingByLogId = logData.logId
+      ? await db.findOne(EMAIL_LOG_COLLECTION, { logId: logData.logId }).catch(() => null)
+      : null;
+
+    if (existingByLogId && existingByLogId._id) {
+      await db.updateOne(EMAIL_LOG_COLLECTION, { _id: existingByLogId._id }, logData);
+    } else {
+      await db.create(EMAIL_LOG_COLLECTION, logData);
+
+      // Keep collection bounded cleanly
+      const allLogs = await db.find(EMAIL_LOG_COLLECTION).catch(() => []);
+      if (Array.isArray(allLogs) && allLogs.length > MAX_EMAIL_LOGS) {
+        const overflow = [...allLogs]
+          .sort((a, b) => new Date(a.sentAt || 0) - new Date(b.sentAt || 0))
+          .slice(0, allLogs.length - MAX_EMAIL_LOGS);
+        await Promise.all(
+          overflow.map((row) => db.deleteOne(EMAIL_LOG_COLLECTION, { _id: row._id }).catch(() => {}))
+        );
+      }
+    }
+  } catch (logErr) {
+    console.warn('[Email] Could not persist delivery log:', logErr?.message);
+  }
 }
 
 /**
- * Universal dispatcher: routes email through the best available transport channel
+ * Universal dispatcher with:
+ * - Active provider selection (`EMAIL_PROVIDER` / DB `settings.email.provider`)
+ * - Preserved Gmail fallback
+ * - Retries with Resend Idempotency-Key + local deduplication (prevents duplicate emails)
+ * - Delivery status and failure logging in `email_notifications`
  */
-export async function sendEmail(mailOptions, description = 'Email') {
-  const config = await getEmailConfig();
-  const errors = [];
+export async function sendEmail(mailOptions, description = 'Email', meta = {}) {
+  const targetEmail = String(Array.isArray(mailOptions?.to) ? mailOptions.to[0] : mailOptions?.to || '')
+    .trim()
+    .toLowerCase();
 
-  // Channel 1: Google Apps Script Web App HTTPS Relay
-  if (config.relayUrl) {
-    try {
-      const res = await sendViaGoogleRelay(config.relayUrl, mailOptions);
-      console.log(`[Email] ${description} delivered to ${mailOptions.to} via Google Apps Script Relay`);
-      return res;
-    } catch (err) {
-      console.warn(`[Email] Google Apps Script relay failed: ${err.message}. Falling back to next channel...`);
-      errors.push(`Google Relay: ${err.message}`);
-    }
+  if (!targetEmail || !targetEmail.includes('@')) {
+    return { success: false, error: 'Valid recipient email address is required' };
   }
 
-  // Channel 2: Brevo HTTPS API
-  if (config.brevoApiKey) {
+  const idempotencyKey = sanitizeIdempotencyKey(meta.idempotencyKey || meta.dedupeKey);
+  const allowDuplicate = Boolean(meta.allowDuplicate);
+
+  // 1. Check persisted idempotency record first (never send duplicate after success!)
+  if (!allowDuplicate && (meta.idempotencyKey || meta.dedupeKey)) {
     try {
-      const res = await sendViaBrevo(config.brevoApiKey, config.senderEmail, mailOptions);
-      console.log(`[Email] ${description} delivered to ${mailOptions.to} via Brevo API`);
-      return res;
-    } catch (err) {
-      console.warn(`[Email] Brevo API failed: ${err.message}. Falling back to next channel...`);
-      errors.push(`Brevo API: ${err.message}`);
-    }
+      const allLogs = await db.find(EMAIL_LOG_COLLECTION);
+      const alreadySent = (allLogs || []).find(
+        (l) =>
+          l.idempotencyKey === idempotencyKey &&
+          ['sent', 'delivered'].includes(String(l.deliveryStatus || '').toLowerCase())
+      );
+      if (alreadySent) {
+        return {
+          success: true,
+          deduplicated: true,
+          skippedDuplicate: true,
+          providerKey: alreadySent.providerUsed,
+          method: alreadySent.method || formatProviderDisplayName(alreadySent.providerUsed),
+          messageId: alreadySent.providerMessageId,
+          logId: alreadySent.logId
+        };
+      }
+    } catch {}
   }
 
-  // Channel 3: Resend HTTPS API
-  if (config.resendApiKey) {
-    try {
-      const res = await sendViaResend(config.resendApiKey, mailOptions);
-      console.log(`[Email] ${description} delivered to ${mailOptions.to} via Resend API`);
-      return res;
-    } catch (err) {
-      console.warn(`[Email] Resend API failed: ${err.message}. Falling back to next channel...`);
-      errors.push(`Resend API: ${err.message}`);
-    }
+  // 2. Coalesce concurrent calls using the same idempotencyKey
+  if (!allowDuplicate && (meta.idempotencyKey || meta.dedupeKey) && inFlightDeliveries.has(idempotencyKey)) {
+    const existingResult = await inFlightDeliveries.get(idempotencyKey);
+    return {
+      ...existingResult,
+      deduplicated: true,
+      skippedDuplicate: Boolean(existingResult?.success)
+    };
   }
 
-  // Channel 4: Direct SMTP (Gmail)
+  const runDelivery = async () => {
+    const config = await getEmailConfig({ providerOverride: meta.providerOverride });
+    const channelPlan = resolveChannelPlan({
+      selectedProvider: meta.providerOverride ? normalizeProvider(meta.providerOverride) : config.selectedProvider,
+      fallbackEnabled: meta.fallbackEnabled !== undefined ? Boolean(meta.fallbackEnabled) : config.fallbackEnabled,
+      relayUrl: config.relayUrl,
+      resendApiKey: config.resendApiKey,
+      brevoApiKey: config.brevoApiKey
+    });
+
+    const maxRetries =
+      meta.maxRetries !== undefined
+        ? Math.max(0, Number(meta.maxRetries))
+        : Math.max(0, Number(process.env.EMAIL_MAX_RETRIES ?? 2));
+    const retryDelayMs =
+      meta.retryDelayMs !== undefined
+        ? Math.max(0, Number(meta.retryDelayMs))
+        : Math.max(0, Number(process.env.EMAIL_RETRY_BASE_MS ?? 350));
+
+    const errors = [];
+    const attempts = [];
+    const logId = meta.existingLogId || `EML-${Date.now().toString().slice(-6)}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const nowIso = new Date().toISOString();
+
+    let finalResult = null;
+    let primaryChannel = channelPlan[0] || 'gmail';
+
+    for (let cIdx = 0; cIdx < channelPlan.length; cIdx++) {
+      const channel = channelPlan[cIdx];
+      const maxChannelAttempts = channel === 'gmail' ? 1 : 1 + maxRetries;
+
+      for (let attemptNum = 1; attemptNum <= maxChannelAttempts; attemptNum++) {
+        const startedAt = Date.now();
+        try {
+          let res;
+          if (channel === 'resend') {
+            res = await sendViaResend(config.resendApiKey, mailOptions, config, {
+              ...meta,
+              idempotencyKey
+            });
+          } else if (channel === 'relay') {
+            res = await sendViaGoogleRelay(config.relayUrl, mailOptions);
+          } else if (channel === 'brevo') {
+            res = await sendViaBrevo(config.brevoApiKey, config.senderEmail, mailOptions);
+          } else {
+            res = await sendViaDirectSmtp(mailOptions, config, meta);
+          }
+
+          const durationMs = Date.now() - startedAt;
+          attempts.push({
+            attempt: attempts.length + 1,
+            channel,
+            method: res.method,
+            success: true,
+            durationMs,
+            error: null,
+            timestamp: new Date().toISOString()
+          });
+
+          finalResult = {
+            ...res,
+            fallbackUsed: channel !== primaryChannel,
+            attemptCount: attempts.length,
+            attempts,
+            idempotencyKey,
+            logId
+          };
+          console.log(`[Email] ${description} delivered to ${targetEmail} via ${res.method}${finalResult.fallbackUsed ? ' (fallback)' : ''}`);
+          break;
+        } catch (err) {
+          const durationMs = Date.now() - startedAt;
+          const cleanErr = redactSensitiveText(err?.message || 'Delivery attempt failed');
+          attempts.push({
+            attempt: attempts.length + 1,
+            channel,
+            method: formatProviderDisplayName(channel),
+            success: false,
+            durationMs,
+            error: cleanErr,
+            timestamp: new Date().toISOString()
+          });
+          errors.push(`${formatProviderDisplayName(channel)} (#${attemptNum}): ${cleanErr}`);
+          console.warn(`[Email] ${formatProviderDisplayName(channel)} attempt ${attemptNum}/${maxChannelAttempts} failed: ${cleanErr}`);
+
+          if (err?.retryable && attemptNum < maxChannelAttempts) {
+            if (retryDelayMs > 0) {
+              await sleep(retryDelayMs * attemptNum);
+            }
+            continue;
+          }
+          break;
+        }
+      }
+
+      if (finalResult) break;
+    }
+
+    const combinedError = errors.join(' -> ');
+
+    if (!meta.skipLogPersistence) {
+      await upsertEmailDeliveryLog({
+        logId,
+        idempotencyKey,
+        recipientEmail: targetEmail,
+        recipientName: meta.recipientName || '',
+        recipientRole: meta.recipientRole || 'User',
+        targetId: meta.targetId || '',
+        subject: String(mailOptions.subject || description).slice(0, 220),
+        templateType: meta.templateType || 'SYSTEM_EMAIL',
+        description,
+        requestedProvider: config.selectedProvider,
+        providerUsed: finalResult ? finalResult.providerKey : primaryChannel,
+        method: finalResult ? finalResult.method : formatProviderDisplayName(primaryChannel),
+        providerMessageId: finalResult?.messageId || null,
+        deliveryStatus: finalResult ? 'sent' : 'failed',
+        fallbackUsed: Boolean(finalResult?.fallbackUsed),
+        attemptCount: attempts.length,
+        attempts,
+        error: finalResult ? null : combinedError,
+        failureReason: finalResult ? null : combinedError,
+        retryable: !finalResult,
+        replayPayload: meta.replayPayload || null,
+        sentAt: nowIso,
+        lastAttemptAt: new Date().toISOString()
+      });
+    }
+
+    if (finalResult) {
+      return finalResult;
+    }
+
+    console.error(`[Email] Delivery failed for ${targetEmail}:`, combinedError);
+    return {
+      success: false,
+      error: combinedError,
+      providerKey: primaryChannel,
+      method: formatProviderDisplayName(primaryChannel),
+      attemptCount: attempts.length,
+      attempts,
+      idempotencyKey,
+      logId
+    };
+  };
+
+  const deliveryPromise = runDelivery();
+  if (!allowDuplicate && (meta.idempotencyKey || meta.dedupeKey)) {
+    inFlightDeliveries.set(idempotencyKey, deliveryPromise);
+  }
+
   try {
-    const res = await sendViaDirectSmtp(mailOptions, config);
-    console.log(`[Email] ${description} delivered to ${mailOptions.to} via Direct SMTP: ${res.messageId}`);
-    return res;
-  } catch (err) {
-    errors.push(`Direct SMTP: ${err.message}`);
-    console.error(`[Email] Delivery failed for ${mailOptions.to}:`, err.message);
-    const combinedError = errors.join(' → ');
-    return { success: false, error: combinedError };
+    return await deliveryPromise;
+  } finally {
+    if (inFlightDeliveries.get(idempotencyKey) === deliveryPromise) {
+      inFlightDeliveries.delete(idempotencyKey);
+    }
   }
+}
+
+/**
+ * Verifies Svix/Resend webhook signature and processes delivery lifecycle events.
+ * Uses official `Resend.webhooks.verify` (Svix HMAC-SHA256 + timestamp validation).
+ */
+export async function verifyAndProcessResendWebhook({
+  rawBody,
+  headers = {},
+  webhookSecret = process.env.RESEND_WEBHOOK_SECRET
+} = {}) {
+  const configuredSecret = String(webhookSecret || '').trim();
+  if (!configuredSecret) {
+    return { ok: false, statusCode: 503, error: 'RESEND_WEBHOOK_SECRET is not configured' };
+  }
+
+  const svixId = String(headers['svix-id'] || headers['webhook-id'] || '').trim();
+  const svixTimestamp = String(headers['svix-timestamp'] || headers['webhook-timestamp'] || '').trim();
+  const svixSignature = String(headers['svix-signature'] || headers['webhook-signature'] || '').trim();
+
+  if (!svixId || !svixTimestamp || !svixSignature || typeof rawBody !== 'string' || !rawBody.length) {
+    return { ok: false, statusCode: 401, error: 'Missing required webhook signature headers or raw payload' };
+  }
+
+  let verifiedPayload = null;
+  try {
+    const resendClient = new Resend(process.env.RESEND_API_KEY || 're_webhook_verifier');
+    verifiedPayload = resendClient.webhooks.verify({
+      payload: rawBody,
+      headers: {
+        id: svixId,
+        timestamp: svixTimestamp,
+        signature: svixSignature
+      },
+      webhookSecret: configuredSecret
+    });
+  } catch (err) {
+    return { ok: false, statusCode: 401, error: 'Invalid or expired webhook signature' };
+  }
+
+  const eventType = String(verifiedPayload?.type || '').trim();
+  const data = verifiedPayload?.data || {};
+  const emailId = String(data.email_id || data.id || '').trim();
+  const eventTimestamp = verifiedPayload?.created_at || new Date().toISOString();
+
+  const statusMap = {
+    'email.sent': 'sent',
+    'email.delivered': 'delivered',
+    'email.delivery_delayed': 'delayed',
+    'email.bounced': 'bounced',
+    'email.complained': 'complained',
+    'email.failed': 'failed'
+  };
+  const nextStatus = statusMap[eventType] || null;
+
+  let matchedLog = null;
+  try {
+    if (emailId) {
+      const allLogs = await db.find(EMAIL_LOG_COLLECTION);
+      matchedLog = (allLogs || []).find((l) => l.providerMessageId === emailId);
+    }
+
+    if (matchedLog) {
+      const existingEvents = Array.isArray(matchedLog.webhookEvents) ? matchedLog.webhookEvents : [];
+      if (existingEvents.some((ev) => ev.svixId === svixId)) {
+        return {
+          ok: true,
+          statusCode: 200,
+          duplicateWebhook: true,
+          eventType,
+          emailId,
+          logId: matchedLog.logId
+        };
+      }
+
+      const failureDetail =
+        data?.bounce?.message ||
+        data?.failed?.reason ||
+        data?.reason ||
+        (eventType === 'email.bounced' ? 'Recipient address bounced' : eventType === 'email.complained' ? 'Recipient marked as spam complaint' : null);
+
+      const updatedEvents = [
+        ...existingEvents.slice(-15),
+        { svixId, eventType, timestamp: eventTimestamp, detail: failureDetail ? redactSensitiveText(failureDetail) : null }
+      ];
+
+      await db.updateOne(EMAIL_LOG_COLLECTION, { _id: matchedLog._id }, {
+        deliveryStatus: nextStatus || matchedLog.deliveryStatus,
+        deliveredAt: eventType === 'email.delivered' ? eventTimestamp : matchedLog.deliveredAt || null,
+        failureReason: failureDetail ? redactSensitiveText(failureDetail) : matchedLog.failureReason || null,
+        error: failureDetail ? redactSensitiveText(failureDetail) : matchedLog.error || null,
+        webhookEvents: updatedEvents,
+        lastUpdatedAt: new Date().toISOString()
+      });
+
+      if (['email.bounced', 'email.complained', 'email.failed'].includes(eventType)) {
+        await db.create('notifications', {
+          role: 'admin',
+          type: 'EMAIL_DELIVERY_FAILURE',
+          title: `⚠️ Email Delivery Issue (${eventType.replace('email.', '').toUpperCase()})`,
+          message: `Email to ${matchedLog.recipientEmail} [${matchedLog.templateType}] reported ${eventType}${failureDetail ? `: ${redactSensitiveText(failureDetail)}` : ''}.`,
+          read: false,
+          createdAt: new Date().toISOString()
+        }).catch(() => {});
+      }
+
+      return {
+        ok: true,
+        statusCode: 200,
+        processed: true,
+        matchedLog: true,
+        logId: matchedLog.logId,
+        eventType,
+        emailId,
+        deliveryStatus: nextStatus || matchedLog.deliveryStatus
+      };
+    }
+  } catch (err) {
+    console.warn('[Email Webhook] Storage update warning:', err?.message);
+  }
+
+  return {
+    ok: true,
+    statusCode: 200,
+    processed: true,
+    matchedLog: false,
+    eventType,
+    emailId,
+    deliveryStatus: nextStatus || eventType
+  };
+}
+
+/**
+ * Safely retries a failed email log entry ONLY if it has not already succeeded/delivered.
+ */
+export async function retryFailedEmailDelivery(idOrLogId, options = {}) {
+  const logRecord =
+    (await db.findOne(EMAIL_LOG_COLLECTION, { logId: idOrLogId })) ||
+    (await db.findOne(EMAIL_LOG_COLLECTION, { _id: idOrLogId }));
+
+  if (!logRecord) {
+    return { found: false, success: false, message: 'Email delivery log not found' };
+  }
+
+  const currentStatus = String(logRecord.deliveryStatus || '').toLowerCase();
+  if (currentStatus === 'sent' || currentStatus === 'delivered') {
+    return {
+      found: true,
+      success: false,
+      duplicateBlocked: true,
+      message: 'Email has already been delivered or sent; duplicate retry prevented.',
+      log: logRecord
+    };
+  }
+
+  const targetEmail = logRecord.recipientEmail;
+  if (!targetEmail || !targetEmail.includes('@')) {
+    return { found: true, success: false, message: 'Log does not have a valid recipient email' };
+  }
+
+  let mailOptions = null;
+  let replayTemplate = logRecord.templateType;
+
+  // Reconstruct safe message payload without ever storing passwords or secrets
+  if (replayTemplate === 'INVITATION_CUSTOMER' || replayTemplate === 'INVITATION_WORKER') {
+    const invitations = await db.find('account_invitations').catch(() => []);
+    const activeInvite = (invitations || [])
+      .filter((i) => i.targetId === logRecord.targetId && i.status === 'pending')
+      .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0))[0];
+
+    if (!activeInvite) {
+      return {
+        found: true,
+        success: false,
+        message: 'No active pending invitation token found to safely retry this invitation.'
+      };
+    }
+
+    const activationLink = `${getAppBaseUrl()}/activate?token=${encodeURIComponent(activeInvite.token)}`;
+    const isWorker = replayTemplate === 'INVITATION_WORKER';
+    const tpl = isWorker
+      ? renderWorkerInvitationTemplate({
+          fullName: activeInvite.fullName,
+          registrationId: activeInvite.targetId,
+          recipientEmail: targetEmail,
+          activationLink,
+          invitedByName: activeInvite.createdByName || 'Operations Team',
+          invitedByRole: activeInvite.createdByRole || 'Manager'
+        })
+      : renderCustomerInvitationTemplate({
+          fullName: activeInvite.fullName,
+          registrationId: activeInvite.targetId,
+          recipientEmail: targetEmail,
+          activationLink,
+          invitedByName: activeInvite.createdByName || 'Operations Team',
+          invitedByRole: activeInvite.createdByRole || 'Manager'
+        });
+
+    mailOptions = { to: targetEmail, subject: tpl.subject, html: tpl.html, text: tpl.text };
+  } else if (logRecord.replayPayload && logRecord.replayPayload.html) {
+    mailOptions = {
+      to: targetEmail,
+      subject: logRecord.replayPayload.subject || logRecord.subject,
+      html: logRecord.replayPayload.html,
+      text: logRecord.replayPayload.text
+    };
+  } else {
+    return {
+      found: true,
+      success: false,
+      message: 'This delivery log cannot be replayed directly (use Resend Invite / Forgot Password to issue a fresh token).'
+    };
+  }
+
+  const nextRetryNumber = Number(logRecord.attemptCount || 1) + 1;
+  const retryIdempotencyKey = `${logRecord.idempotencyKey}:manual-${nextRetryNumber}`;
+
+  const result = await sendEmail(mailOptions, `Retry: ${logRecord.description || logRecord.subject}`, {
+    ...options,
+    idempotencyKey: retryIdempotencyKey,
+    existingLogId: logRecord.logId,
+    recipientName: logRecord.recipientName,
+    recipientRole: logRecord.recipientRole,
+    targetId: logRecord.targetId,
+    templateType: logRecord.templateType,
+    replayPayload: logRecord.replayPayload || null
+  });
+
+  // Preserve primary idempotencyKey alongside retry result so future duplicate calls remain blocked
+  if (result.success) {
+    const saved = await db.findOne(EMAIL_LOG_COLLECTION, { logId: logRecord.logId }).catch(() => null);
+    if (saved?._id) {
+      await db.updateOne(EMAIL_LOG_COLLECTION, { _id: saved._id }, {
+        idempotencyKey: logRecord.idempotencyKey,
+        retriedFromStatus: currentStatus
+      }).catch(() => {});
+    }
+  }
+
+  return { found: true, ...result };
 }
 
 /**
  * Sends a formal payment receipt email to the customer
  */
-export async function sendReceiptEmail(payment, customer, recipientEmail = null) {
+export async function sendReceiptEmail(payment, customer, recipientEmail = null, options = {}) {
   const targetEmail = String(recipientEmail || customer?.email || '').trim().toLowerCase();
   if (!targetEmail || !targetEmail.includes('@') || !targetEmail.includes('.')) {
     console.log(`[Email] No recipient email address provided for customer ${customer?.fullName || customer?.customerId}. Skipping email receipt.`);
@@ -284,112 +962,103 @@ export async function sendReceiptEmail(payment, customer, recipientEmail = null)
   }
   const interest = Number(payment.interestPaid || 0);
   const principal = Number(payment.principalPaid || 0);
+  const referralDiscountApplied = Number(payment.referralDiscountApplied || 0);
+  const netPaidByCustomer = payment.netPaidByCustomer !== undefined ? Number(payment.netPaidByCustomer) : null;
 
-  const htmlContent = `
-    <!DOCTYPE html>
-    <html>
-    <head>
-      <meta charset="utf-8">
-      <style>
-        body { font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; background-color: #f1f5f9; margin: 0; padding: 20px; color: #1e293b; }
-        .receipt-card { max-width: 600px; margin: 0 auto; background: #ffffff; border-radius: 16px; overflow: hidden; box-shadow: 0 4px 12px rgba(0,0,0,0.08); border: 1px solid #e2e8f0; }
-        .header { background: linear-gradient(135deg, #0d9488, #0f766e); padding: 28px; text-align: center; color: white; }
-        .header h1 { margin: 0 0 6px 0; font-size: 22px; font-weight: 700; letter-spacing: 0.5px; }
-        .header p { margin: 0; font-size: 13px; opacity: 0.9; }
-        .receipt-badge { display: inline-block; background: rgba(255,255,255,0.2); padding: 4px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; margin-top: 10px; }
-        .content { padding: 24px; }
-        .details-grid { width: 100%; border-collapse: collapse; margin-bottom: 20px; }
-        .details-grid td { padding: 8px 0; font-size: 13px; border-bottom: 1px solid #f1f5f9; }
-        .label { color: #64748b; width: 45%; }
-        .value { color: #0f172a; font-weight: 600; text-align: right; }
-        .amount-box { background: #f8fafc; border: 2px dashed #0d9488; border-radius: 12px; padding: 16px; text-align: center; margin: 20px 0; }
-        .amount-label { font-size: 12px; color: #64748b; text-transform: uppercase; font-weight: 600; }
-        .amount-number { font-size: 28px; color: #0d9488; font-weight: 800; margin: 4px 0 0 0; }
-        .footer { background: #f8fafc; padding: 18px 24px; text-align: center; font-size: 12px; color: #94a3b8; border-top: 1px solid #e2e8f0; }
-        .status-paid { display: inline-block; background: #dcfce7; color: #166534; padding: 2px 8px; border-radius: 6px; font-weight: 700; font-size: 11px; }
-      </style>
-    </head>
-    <body>
-      <div class="receipt-card">
-        <div class="header">
-          <h1>MRS ASSOCIATES</h1>
-          <p>Solar Panel Financing & Loan Management System</p>
-          <div class="receipt-badge">Official Payment Receipt • ${payment.receiptId}</div>
-        </div>
-        <div class="content">
-          <p style="font-size: 14px; margin-top: 0;">Dear <strong>${customer?.fullName || 'Customer'}</strong>,</p>
-          <p style="font-size: 13px; color: #475569;">Thank you for your payment. Your installment repayment has been received, verified, and officially recorded in the system.</p>
-          
-          <div class="amount-box">
-            <div class="amount-label">Total Amount Paid</div>
-            <div class="amount-number">₹${paidAmount.toLocaleString('en-IN')}</div>
-            <div style="margin-top: 6px;"><span class="status-paid">PAID & VERIFIED</span></div>
-          </div>
-
-          <table class="details-grid">
-            <tr>
-              <td class="label">Customer ID</td>
-              <td class="value">${customer?.customerId || payment.customerId}</td>
-            </tr>
-            <tr>
-              <td class="label">Installment Period</td>
-              <td class="value">EMI #${payment.emiNumber}</td>
-            </tr>
-            <tr>
-              <td class="label">Payment Date</td>
-              <td class="value">${payment.paymentDate}</td>
-            </tr>
-            <tr>
-              <td class="label">Base Installment</td>
-              <td class="value">₹${emiAmount.toLocaleString('en-IN')}</td>
-            </tr>
-            <tr>
-              <td class="label">Principal Part</td>
-              <td class="value">₹${principal.toLocaleString('en-IN')}</td>
-            </tr>
-            <tr>
-              <td class="label">Interest Part (2%)</td>
-              <td class="value">₹${interest.toLocaleString('en-IN')}</td>
-            </tr>
-            ${lateFee > 0 ? `
-            <tr>
-              <td class="label" style="color: #ef4444;">Late Penalty Fee</td>
-              <td class="value" style="color: #ef4444;">₹${lateFee.toLocaleString('en-IN')}</td>
-            </tr>` : ''}
-            <tr>
-              <td class="label">Payment Remarks</td>
-              <td class="value">${payment.remarks || 'Standard UPI / Bank Transfer'}</td>
-            </tr>
-          </table>
-
-          <p style="font-size: 12px; color: #64748b; line-height: 1.5; margin-bottom: 0;">
-            This is a computer-generated receipt from <strong>MRS ASSOCIATES</strong>. Please keep this email for your records. For any support or inquiries, please reach out to us at <a href="mailto:mrsassociates19@gmail.com" style="color: #0d9488;">mrsassociates19@gmail.com</a>.
-          </p>
-        </div>
-        <div class="footer">
-          © ${new Date().getFullYear()} MRS ASSOCIATES • All Rights Reserved<br>
-          Authorized Solar Loan & Financing Partner
-        </div>
-      </div>
-    </body>
-    </html>
-  `;
+  const tpl = renderPaymentReceiptTemplate({
+    customer,
+    payment,
+    paidAmount,
+    emiAmount,
+    lateFee,
+    interest,
+    principal,
+    referralDiscountApplied,
+    netPaidByCustomer
+  });
 
   const mailOptions = {
     from: `"MRS Associates Solar" <${(process.env.EMAIL_USER || 'mrsassociates19@gmail.com').trim()}>`,
     to: targetEmail,
-    subject: `Official Payment Receipt: EMI #${payment.emiNumber} - ₹${paidAmount.toLocaleString('en-IN')} [${payment.receiptId}]`,
-    html: htmlContent
+    subject: tpl.subject,
+    html: tpl.html,
+    text: tpl.text
   };
 
-  return await sendEmail(mailOptions, `Receipt (EMI #${payment.emiNumber})`);
+  return await sendEmail(mailOptions, `Receipt (EMI #${payment.emiNumber})`, {
+    ...options,
+    recipientName: customer?.fullName || payment.customerName || 'Customer',
+    recipientRole: 'Customer',
+    targetId: customer?.customerId || payment.customerId,
+    templateType: 'PAYMENT_RECEIPT',
+    idempotencyKey: options.idempotencyKey || (payment.receiptId ? `receipt:${payment.receiptId}:${targetEmail}` : undefined),
+    replayPayload: { subject: tpl.subject, html: tpl.html, text: tpl.text }
+  });
 }
 
+/**
+ * Sends a branded solar installation progress / commissioning update email to the customer
+ */
+export async function sendInstallationUpdateEmail({
+  to = null,
+  customer,
+  project = {},
+  stageTitle,
+  milestoneStatus = 'Updated',
+  completionPct = 0,
+  updateSummary = '',
+  updatedBy = 'MRS SOLAR Field Team',
+  baseUrl = null,
+  ...options
+}) {
+  const targetEmail = String(to || customer?.email || '').trim().toLowerCase();
+  if (!targetEmail || !targetEmail.includes('@') || !targetEmail.includes('.')) {
+    return { success: false, reason: 'No valid recipient email address provided', skipped: true };
+  }
+
+  const tpl = renderInstallationUpdateTemplate({
+    customer,
+    project,
+    stageTitle,
+    milestoneStatus,
+    completionPct,
+    updateSummary,
+    updatedBy,
+    baseUrl
+  });
+
+  const projectId = project?.projectId || customer?.customerId || 'SOLAR-PRJ';
+  const stageHash = crypto
+    .createHash('sha1')
+    .update(`${projectId}:${stageTitle}:${milestoneStatus}:${completionPct}`)
+    .digest('hex')
+    .slice(0, 12);
+
+  return await sendEmail(
+    {
+      from: `"MRS Associates Solar" <${(process.env.EMAIL_USER || 'mrsassociates19@gmail.com').trim()}>`,
+      to: targetEmail,
+      subject: tpl.subject,
+      html: tpl.html,
+      text: tpl.text
+    },
+    `Installation Update (${projectId}: ${stageTitle})`,
+    {
+      ...options,
+      recipientName: customer?.fullName || project?.customerName || 'Customer',
+      recipientRole: 'Customer',
+      targetId: customer?.customerId || project?.customerId || projectId,
+      templateType: 'INSTALLATION_UPDATE',
+      idempotencyKey: options.idempotencyKey || `install:${projectId}:${stageHash}:${targetEmail}`,
+      replayPayload: { subject: tpl.subject, html: tpl.html, text: tpl.text }
+    }
+  );
+}
 
 /**
  * Sends an EMI due-date reminder email to the customer
  */
-export async function sendDueReminderEmail(customer, emi) {
+export async function sendDueReminderEmail(customer, emi, options = {}) {
   const targetEmail = String(customer?.email || '').trim().toLowerCase();
   if (!targetEmail || !targetEmail.includes('@') || !targetEmail.includes('.')) {
     return { success: false, reason: 'No valid recipient email address' };
@@ -399,107 +1068,35 @@ export async function sendDueReminderEmail(customer, emi) {
   const daysUntilDue = Math.ceil((new Date(emi.dueDate) - new Date()) / (1000 * 60 * 60 * 24));
   const isToday = daysUntilDue <= 0;
 
-  const htmlContent = `
-    <!DOCTYPE html>
-    <html>
-    <head>
-      <meta charset="utf-8">
-      <style>
-        body { font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; background-color: #f1f5f9; margin: 0; padding: 20px; color: #1e293b; }
-        .card { max-width: 600px; margin: 0 auto; background: #ffffff; border-radius: 16px; overflow: hidden; box-shadow: 0 4px 12px rgba(0,0,0,0.08); border: 1px solid #e2e8f0; }
-        .header { background: linear-gradient(135deg, ${isToday ? '#dc2626, #b91c1c' : '#d97706, #b45309'}); padding: 28px; text-align: center; color: white; }
-        .header h1 { margin: 0 0 6px 0; font-size: 22px; font-weight: 700; }
-        .header p { margin: 0; font-size: 13px; opacity: 0.9; }
-        .badge { display: inline-block; background: rgba(255,255,255,0.2); padding: 4px 14px; border-radius: 20px; font-size: 12px; font-weight: 700; margin-top: 10px; }
-        .content { padding: 24px; }
-        .amount-box { background: #fef3c7; border: 2px dashed #d97706; border-radius: 12px; padding: 16px; text-align: center; margin: 20px 0; }
-        .amount-label { font-size: 12px; color: #92400e; text-transform: uppercase; font-weight: 600; }
-        .amount-number { font-size: 30px; color: #b45309; font-weight: 800; margin: 4px 0 0 0; }
-        table.info { width: 100%; border-collapse: collapse; margin-bottom: 20px; }
-        table.info td { padding: 8px 0; font-size: 13px; border-bottom: 1px solid #f1f5f9; }
-        .label { color: #64748b; width: 45%; }
-        .value { color: #0f172a; font-weight: 600; text-align: right; }
-        .footer { background: #f8fafc; padding: 18px 24px; text-align: center; font-size: 12px; color: #94a3b8; border-top: 1px solid #e2e8f0; }
-        .cta { display: block; margin: 16px auto; padding: 12px 28px; background: #0d9488; color: white; border-radius: 10px; text-align: center; font-weight: 700; font-size: 14px; text-decoration: none; width: fit-content; }
-      </style>
-    </head>
-    <body>
-      <div class="card">
-        <div class="header">
-          <h1>MRS ASSOCIATES</h1>
-          <p>Solar Panel Financing &amp; Loan Management System</p>
-          <div class="badge">${isToday ? '⚠️ EMI Due Today' : `📅 EMI Due in ${daysUntilDue} Day${daysUntilDue !== 1 ? 's' : ''}`}</div>
-        </div>
-        <div class="content">
-          <p style="font-size: 14px; margin-top: 0;">Dear <strong>${customer.fullName}</strong>,</p>
-          <p style="font-size: 13px; color: #475569;">
-            ${isToday
-              ? `Your EMI installment <strong>#${emi.emiNumber}</strong> is <strong>due TODAY</strong>. Please make your payment immediately to avoid any late penalty charges.`
-              : `This is a friendly reminder that your EMI installment <strong>#${emi.emiNumber}</strong> is due in <strong>${daysUntilDue} day${daysUntilDue !== 1 ? 's' : ''}</strong> on <strong>${emi.dueDate}</strong>.`
-            }
-          </p>
+  const tpl = renderEmiDueReminderTemplate({ customer, emi, emiAmount, daysUntilDue, isToday });
 
-          <div class="amount-box">
-            <div class="amount-label">Amount Due for EMI #${emi.emiNumber}</div>
-            <div class="amount-number">₹${emiAmount.toLocaleString('en-IN')}</div>
-          </div>
-
-          <table class="info">
-            <tr>
-              <td class="label">Customer ID</td>
-              <td class="value">${customer.customerId}</td>
-            </tr>
-            <tr>
-              <td class="label">Installment Number</td>
-              <td class="value">EMI #${emi.emiNumber}</td>
-            </tr>
-            <tr>
-              <td class="label">Due Date</td>
-              <td class="value" style="color: ${isToday ? '#dc2626' : '#d97706'};">${emi.dueDate}</td>
-            </tr>
-            <tr>
-              <td class="label">EMI Amount</td>
-              <td class="value">₹${emiAmount.toLocaleString('en-IN')}</td>
-            </tr>
-          </table>
-
-          <p style="font-size: 13px; color: #64748b; background: #fef9c3; border-left: 3px solid #facc15; padding: 10px 14px; border-radius: 6px;">
-            ⚠️ <strong>Please Note:</strong> Late payments attract a penalty of <strong>1% per day</strong> on the outstanding EMI amount. Pay on time to avoid extra charges.
-          </p>
-
-          <a href="mailto:mrsassociates19@gmail.com" class="cta">Contact MRS Associates</a>
-
-          <p style="font-size: 12px; color: #64748b; margin-bottom: 0; margin-top: 16px;">
-            For any support or inquiries, contact us at <a href="mailto:mrsassociates19@gmail.com" style="color: #0d9488;">mrsassociates19@gmail.com</a>.
-          </p>
-        </div>
-        <div class="footer">
-          © ${new Date().getFullYear()} MRS ASSOCIATES • All Rights Reserved<br>
-          Authorized Solar Loan &amp; Financing Partner
-        </div>
-      </div>
-    </body>
-    </html>
-  `;
-
-  const mailOptions = {
-    from: `"MRS Associates Solar" <${(process.env.EMAIL_USER || 'mrsassociates19@gmail.com').trim()}>`,
-    to: targetEmail,
-    subject: isToday
-      ? `⚠️ EMI #${emi.emiNumber} Due TODAY — ₹${emiAmount.toLocaleString('en-IN')} | MRS Associates`
-      : `📅 EMI Reminder: ₹${emiAmount.toLocaleString('en-IN')} due in ${daysUntilDue} day${daysUntilDue !== 1 ? 's' : ''} (EMI #${emi.emiNumber}) | MRS Associates`,
-    html: htmlContent
-  };
-
-  return await sendEmail(mailOptions, `Due Reminder (EMI #${emi.emiNumber})`);
+  return await sendEmail(
+    {
+      from: `"MRS Associates Solar" <${(process.env.EMAIL_USER || 'mrsassociates19@gmail.com').trim()}>`,
+      to: targetEmail,
+      subject: tpl.subject,
+      html: tpl.html,
+      text: tpl.text
+    },
+    `Due Reminder (EMI #${emi.emiNumber})`,
+    {
+      ...options,
+      recipientName: customer.fullName,
+      recipientRole: 'Customer',
+      targetId: customer.customerId,
+      templateType: 'EMI_DUE_REMINDER',
+      idempotencyKey: options.idempotencyKey || `due:${customer.customerId}:${emi.emiNumber}:${emi.dueDate}:${isToday ? 'today' : 'upcoming'}`,
+      replayPayload: { subject: tpl.subject, html: tpl.html, text: tpl.text }
+    }
+  );
 }
 
 /**
  * Diagnostic test tool to verify email delivery and measure latency
  */
-export async function testEmailConnection(targetEmail) {
+export async function testEmailConnection(targetEmail, options = {}) {
   const startTime = Date.now();
-  const config = await getEmailConfig();
+  const config = await getEmailConfig({ providerOverride: options.providerOverride });
 
   const dummyPayment = {
     receiptId: `TEST-${Date.now().toString().slice(-4)}`,
@@ -519,7 +1116,11 @@ export async function testEmailConnection(targetEmail) {
     email: targetEmail
   };
 
-  const result = await sendReceiptEmail(dummyPayment, dummyCustomer, targetEmail);
+  const result = await sendReceiptEmail(dummyPayment, dummyCustomer, targetEmail, {
+    ...options,
+    allowDuplicate: true,
+    idempotencyKey: `diag:${Date.now()}:${crypto.randomBytes(2).toString('hex')}`
+  });
   const durationMs = Date.now() - startTime;
 
   return {
@@ -527,8 +1128,11 @@ export async function testEmailConnection(targetEmail) {
     targetEmail,
     durationMs,
     configSummary: {
+      selectedProvider: config.selectedProvider,
       activeMethod: result.method || config.activeMethod,
       senderEmail: config.senderEmail,
+      resendFromEmail: config.resendFromEmail,
+      fallbackEnabled: config.fallbackEnabled,
       hasRelayUrl: !!config.relayUrl,
       hasBrevoKey: !!config.brevoApiKey,
       hasResendKey: !!config.resendApiKey
@@ -538,6 +1142,7 @@ export async function testEmailConnection(targetEmail) {
 
 /**
  * Sends a secure account invitation email to newly registered Customer or Worker
+ * Security: NEVER generates or sends plain-text passwords — uses single-use activation token link.
  */
 export async function sendAccountInvitationEmail({
   to,
@@ -547,7 +1152,12 @@ export async function sendAccountInvitationEmail({
   activationToken,
   invitedByName = 'Operations Team',
   invitedByRole = 'Manager',
-  baseUrl = null
+  systemCapacity,
+  district,
+  department,
+  designation,
+  baseUrl = null,
+  ...options
 }) {
   const targetEmail = String(to || '').trim().toLowerCase();
   if (!targetEmail || !targetEmail.includes('@') || !targetEmail.includes('.')) {
@@ -555,129 +1165,46 @@ export async function sendAccountInvitationEmail({
     return { success: false, reason: 'Invalid email address' };
   }
 
-  const appBaseUrl = (baseUrl || process.env.APP_URL || process.env.FRONTEND_URL || 'https://mrs-solar-yj6e.vercel.app').replace(/\/$/, '');
+  const appBaseUrl = getAppBaseUrl(baseUrl);
   const activationLink = `${appBaseUrl}/activate?token=${encodeURIComponent(activationToken)}`;
   const isWorker = category.toLowerCase() === 'worker';
-  const roleTitle = isWorker ? 'Field Solar Technician / Workforce' : 'Rooftop Solar Consumer';
 
-  const subject = `Welcome to MRS SOLAR – Complete Your ${category} Account Activation (${registrationId})`;
+  const tpl = isWorker
+    ? renderWorkerInvitationTemplate({
+        fullName,
+        registrationId,
+        recipientEmail: targetEmail,
+        activationLink,
+        invitedByName,
+        invitedByRole,
+        department,
+        designation
+      })
+    : renderCustomerInvitationTemplate({
+        fullName,
+        registrationId,
+        recipientEmail: targetEmail,
+        activationLink,
+        invitedByName,
+        invitedByRole,
+        systemCapacity,
+        district
+      });
 
-  const html = `
-    <!DOCTYPE html>
-    <html>
-    <head>
-      <meta charset="utf-8">
-      <style>
-        body { font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; background-color: #0b1329; margin: 0; padding: 24px; color: #1e293b; }
-        .wrapper { max-width: 620px; margin: 0 auto; background: #ffffff; border-radius: 20px; overflow: hidden; box-shadow: 0 10px 30px rgba(0,0,0,0.15); border: 1px solid #e2e8f0; }
-        .header { background: linear-gradient(135deg, #064e3b, #0f766e, #042f2e); padding: 36px 28px; text-align: center; color: white; }
-        .logo-badge { display: inline-block; background: rgba(255, 255, 255, 0.15); padding: 6px 16px; border-radius: 9999px; font-size: 13px; font-weight: 800; letter-spacing: 1px; color: #fde047; margin-bottom: 12px; }
-        .header h1 { margin: 0 0 8px 0; font-size: 24px; font-weight: 800; letter-spacing: -0.5px; }
-        .header p { margin: 0; font-size: 14px; color: #ccfbf1; font-weight: 500; }
-        .content { padding: 32px 28px; }
-        .greeting { font-size: 18px; font-weight: 700; color: #0f172a; margin-bottom: 12px; }
-        .intro-text { font-size: 14px; line-height: 1.6; color: #475569; margin-bottom: 24px; }
-        .info-card { background: #f8fafc; border-radius: 14px; border: 1px solid #e2e8f0; padding: 18px 20px; margin-bottom: 26px; }
-        .info-row { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px dashed #e2e8f0; font-size: 13px; }
-        .info-row:last-child { border-bottom: none; }
-        .info-label { color: #64748b; font-weight: 600; }
-        .info-value { color: #0f172a; font-weight: 700; font-family: monospace; }
-        .cta-container { text-align: center; margin: 32px 0; }
-        .cta-btn { display: inline-block; background: linear-gradient(135deg, #0d9488, #059669); color: #ffffff !important; text-decoration: none; padding: 14px 34px; border-radius: 12px; font-size: 15px; font-weight: 700; box-shadow: 0 4px 14px rgba(13,148,136,0.35); }
-        .instructions { background: #fefce8; border-left: 4px solid #eab308; border-radius: 0 12px 12px 0; padding: 16px 18px; margin-bottom: 24px; font-size: 12px; line-height: 1.6; color: #713f12; }
-        .instructions strong { color: #854d0e; }
-        .instructions ol { margin: 8px 0 0 18px; padding: 0; }
-        .instructions li { margin-bottom: 4px; }
-        .security-note { font-size: 11px; color: #94a3b8; text-align: center; line-height: 1.5; margin-top: 24px; }
-        .footer { background: #f1f5f9; padding: 20px; text-align: center; font-size: 11px; color: #64748b; border-top: 1px solid #e2e8f0; }
-        .footer p { margin: 4px 0; }
-      </style>
-    </head>
-    <body>
-      <div class="wrapper">
-        <div class="header">
-          <div class="logo-badge">☀️ MRS SOLAR INDIA</div>
-          <h1>Account Activation Invitation</h1>
-          <p>Official Onboarding for ${roleTitle}</p>
-        </div>
+  const tokenHash = crypto.createHash('sha1').update(String(activationToken || '')).digest('hex').slice(0, 12);
 
-        <div class="content">
-          <div class="greeting">Vanakkam & Welcome, ${fullName}!</div>
-          <p class="intro-text">
-            Your MRS SOLAR account registration has been created by <strong>${invitedByName}</strong> (${invitedByRole}). To get started, please choose your personal User ID and create your own secure password using the link below.
-          </p>
-
-          <div class="info-card">
-            <div class="info-row">
-              <span class="info-label">Account Category</span>
-              <span class="info-value" style="font-family: inherit; color: #0d9488;">${category}</span>
-            </div>
-            <div class="info-row">
-              <span class="info-label">Registration ID</span>
-              <span class="info-value">${registrationId}</span>
-            </div>
-            <div class="info-row">
-              <span class="info-label">Registered Gmail</span>
-              <span class="info-value" style="font-family: inherit;">${targetEmail}</span>
-            </div>
-            <div class="info-row">
-              <span class="info-label">Invitation Valid Until</span>
-              <span class="info-value" style="color: #b45309;">7 Days from issue</span>
-            </div>
-          </div>
-
-          <div class="cta-container">
-            <a href="${activationLink}" target="_blank" class="cta-btn">
-              Activate My Account & Set Password →
-            </a>
-          </div>
-
-          <div class="instructions">
-            <strong>Security Notice & Next Steps:</strong>
-            <ol>
-              <li>Click the activation button above to access the MRS SOLAR secure activation portal.</li>
-              <li>Choose your own permanent <strong>User ID</strong> and create a strong password.</li>
-              <li><strong>Zero Plain-Text Passwords:</strong> MRS SOLAR staff will never ask for your password.</li>
-              <li>This activation link is single-use and will automatically expire in 7 days.</li>
-            </ol>
-          </div>
-
-          <p class="security-note">
-            If the button doesn't open, copy and paste this link into your browser:<br>
-            <a href="${activationLink}" style="color: #0d9488; word-break: break-all;">${activationLink}</a>
-          </p>
-        </div>
-
-        <div class="footer">
-          <p><strong>MRS ASSOCIATES & SOLAR SOLUTIONS</strong></p>
-          <p>Tamil Nadu On-Grid Solar Systems • TNEB Net-Metering • PM Surya Ghar Subsidy Facilitator</p>
-          <p>Helpline: +91 98401 23456 • Email: mrsassociates19@gmail.com</p>
-        </div>
-      </div>
-    </body>
-    </html>
-  `;
-
-  const result = await sendEmail({ to: targetEmail, subject, html }, `Account Invitation (${category}: ${registrationId})`);
-
-  // Log in email_notifications table
-  try {
-    await db.create('email_notifications', {
-      recipientEmail: targetEmail,
+  return await sendEmail(
+    { to: targetEmail, subject: tpl.subject, html: tpl.html, text: tpl.text },
+    `Account Invitation (${category}: ${registrationId})`,
+    {
+      ...options,
       recipientName: fullName,
       recipientRole: category,
       targetId: registrationId,
-      subject,
       templateType: isWorker ? 'INVITATION_WORKER' : 'INVITATION_CUSTOMER',
-      deliveryStatus: result.success !== false ? 'sent' : 'failed',
-      error: result.error || null,
-      sentAt: new Date().toISOString()
-    });
-  } catch (logErr) {
-    console.warn('[Email] Could not log invitation to database:', logErr.message);
-  }
-
-  return result;
+      idempotencyKey: options.idempotencyKey || `inv:${registrationId}:${tokenHash}`
+    }
+  );
 }
 
 /**
@@ -688,110 +1215,66 @@ export async function sendAccountActivatedEmail({
   fullName,
   username,
   category = 'Customer',
-  baseUrl = null
+  baseUrl = null,
+  ...options
 }) {
   const targetEmail = String(to || '').trim().toLowerCase();
   if (!targetEmail || !targetEmail.includes('@')) return { success: false };
 
-  const appBaseUrl = (baseUrl || process.env.APP_URL || process.env.FRONTEND_URL || 'https://mrs-solar-yj6e.vercel.app').replace(/\/$/, '');
-  const loginLink = `${appBaseUrl}/login`;
+  const tpl = renderAccountActivatedTemplate({ fullName, username, category, baseUrl });
 
-  const subject = `Account Activated Successfully – MRS SOLAR (${username})`;
-  const html = `
-    <!DOCTYPE html>
-    <html>
-    <head>
-      <meta charset="utf-8">
-      <style>
-        body { font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; background-color: #f8fafc; margin: 0; padding: 24px; color: #1e293b; }
-        .wrapper { max-width: 580px; margin: 0 auto; background: #ffffff; border-radius: 16px; overflow: hidden; box-shadow: 0 4px 16px rgba(0,0,0,0.06); border: 1px solid #e2e8f0; }
-        .header { background: linear-gradient(135deg, #0d9488, #059669); padding: 28px; text-align: center; color: white; }
-        .content { padding: 28px; }
-        .cta { text-align: center; margin: 28px 0; }
-        .cta-btn { background: #0d9488; color: white !important; text-decoration: none; padding: 12px 28px; border-radius: 10px; font-weight: bold; font-size: 14px; }
-      </style>
-    </head>
-    <body>
-      <div class="wrapper">
-        <div class="header">
-          <h2 style="margin: 0; font-size: 22px;">✅ Account Activated Successfully!</h2>
-          <p style="margin: 6px 0 0 0; font-size: 13px; color: #ccfbf1;">MRS SOLAR ${category} Portal</p>
-        </div>
-        <div class="content">
-          <p>Dear <strong>${fullName}</strong>,</p>
-          <p>Your MRS SOLAR ${category.toLowerCase()} account has been verified and activated. You can now log in using your personal User ID:</p>
-          <div style="background: #f1f5f9; padding: 14px; border-radius: 10px; text-align: center; font-size: 16px; font-weight: bold; font-family: monospace; color: #0f766e; margin: 16px 0;">
-            User ID: ${username}
-          </div>
-          <div class="cta">
-            <a href="${loginLink}" class="cta-btn">Sign In to MRS SOLAR →</a>
-          </div>
-          <p style="font-size: 12px; color: #64748b; line-height: 1.5;">
-            Keep your credentials safe. If you did not activate this account, please contact us immediately at mrsassociates19@gmail.com.
-          </p>
-        </div>
-      </div>
-    </body>
-    </html>
-  `;
-
-  return sendEmail({ to: targetEmail, subject, html }, `Account Activated (${username})`);
+  return sendEmail(
+    { to: targetEmail, subject: tpl.subject, html: tpl.html, text: tpl.text },
+    `Account Activated (${username})`,
+    {
+      ...options,
+      recipientName: fullName,
+      recipientRole: category,
+      targetId: username,
+      templateType: 'ACCOUNT_ACTIVATED',
+      idempotencyKey: options.idempotencyKey || `activated:${username}:${targetEmail}`
+    }
+  );
 }
 
 /**
- * Sends password reset link email
+ * Sends password reset link email (single-use token link — zero plain-text passwords)
  */
 export async function sendPasswordResetEmail({
   to,
   fullName,
   username,
   resetToken,
-  baseUrl = null
+  baseUrl = null,
+  ...options
 }) {
   const targetEmail = String(to || '').trim().toLowerCase();
   if (!targetEmail || !targetEmail.includes('@')) return { success: false };
 
-  const appBaseUrl = (baseUrl || process.env.APP_URL || process.env.FRONTEND_URL || 'https://mrs-solar-yj6e.vercel.app').replace(/\/$/, '');
+  const appBaseUrl = getAppBaseUrl(baseUrl);
   const resetLink = `${appBaseUrl}/forgot-password?token=${encodeURIComponent(resetToken)}`;
 
-  const subject = `MRS SOLAR – Password Reset Request for ${username}`;
-  const html = `
-    <!DOCTYPE html>
-    <html>
-    <head>
-      <meta charset="utf-8">
-      <style>
-        body { font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; background-color: #f8fafc; margin: 0; padding: 24px; color: #1e293b; }
-        .wrapper { max-width: 580px; margin: 0 auto; background: #ffffff; border-radius: 16px; overflow: hidden; box-shadow: 0 4px 16px rgba(0,0,0,0.06); border: 1px solid #e2e8f0; }
-        .header { background: linear-gradient(135deg, #1e293b, #0f172a); padding: 28px; text-align: center; color: white; }
-        .content { padding: 28px; }
-        .cta { text-align: center; margin: 28px 0; }
-        .cta-btn { background: #d97706; color: white !important; text-decoration: none; padding: 12px 28px; border-radius: 10px; font-weight: bold; font-size: 14px; }
-      </style>
-    </head>
-    <body>
-      <div class="wrapper">
-        <div class="header">
-          <h2 style="margin: 0; font-size: 20px;">🔐 Password Reset Request</h2>
-          <p style="margin: 6px 0 0 0; font-size: 13px; color: #94a3b8;">MRS SOLAR Security Portal</p>
-        </div>
-        <div class="content">
-          <p>Hello <strong>${fullName || username}</strong>,</p>
-          <p>We received a request to reset the password for your MRS SOLAR account (User ID: <code>${username}</code>).</p>
-          <p>Click the button below to choose a new password. This link is single-use and valid for <strong>1 hour</strong>.</p>
-          <div class="cta">
-            <a href="${resetLink}" class="cta-btn">Reset My Password →</a>
-          </div>
-          <p style="font-size: 12px; color: #64748b; line-height: 1.5;">
-            If you did not request this password reset, please ignore this email. Your current password remains secure.
-          </p>
-        </div>
-      </div>
-    </body>
-    </html>
-  `;
+  const tpl = renderPasswordResetTemplate({
+    fullName,
+    username,
+    resetLink,
+    expiresInLabel: '1 hour'
+  });
 
-  return sendEmail({ to: targetEmail, subject, html }, `Password Reset (${username})`);
+  const tokenHash = crypto.createHash('sha1').update(String(resetToken || '')).digest('hex').slice(0, 12);
+
+  return sendEmail(
+    { to: targetEmail, subject: tpl.subject, html: tpl.html, text: tpl.text },
+    `Password Reset (${username})`,
+    {
+      ...options,
+      recipientName: fullName || username,
+      recipientRole: 'User',
+      targetId: username,
+      templateType: 'PASSWORD_RESET',
+      idempotencyKey: options.idempotencyKey || `pwd-reset:${username}:${tokenHash}`
+    }
+  );
 }
 
 /**
@@ -800,30 +1283,27 @@ export async function sendPasswordResetEmail({
 export async function sendPasswordChangedNotificationEmail({
   to,
   fullName,
-  username
+  username,
+  ...options
 }) {
   const targetEmail = String(to || '').trim().toLowerCase();
   if (!targetEmail || !targetEmail.includes('@')) return { success: false };
 
-  const subject = `Security Alert: Your MRS SOLAR Password Has Been Changed`;
-  const html = `
-    <!DOCTYPE html>
-    <html>
-    <head><meta charset="utf-8"></head>
-    <body style="font-family: sans-serif; background-color: #f8fafc; padding: 24px; color: #1e293b;">
-      <div style="max-width: 540px; margin: 0 auto; background: #ffffff; border-radius: 14px; padding: 28px; border: 1px solid #e2e8f0;">
-        <h3 style="color: #0d9488; margin-top: 0;">🛡️ Security Alert: Password Updated</h3>
-        <p>Dear ${fullName || username},</p>
-        <p>The password for your MRS SOLAR account (<strong>${username}</strong>) was successfully changed on <strong>${new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST</strong>.</p>
-        <p>If you made this change, no further action is needed.</p>
-        <p style="color: #b91c1c; font-size: 12px; font-weight: bold;">
-          If you did not authorize this change, please immediately reset your password and contact our support team.
-        </p>
-      </div>
-    </body>
-    </html>
-  `;
+  const changedAtIst = new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' });
+  const tpl = renderPasswordChangedTemplate({ fullName, username, changedAtIst });
 
-  return sendEmail({ to: targetEmail, subject, html }, `Password Changed Alert (${username})`);
+  return sendEmail(
+    { to: targetEmail, subject: tpl.subject, html: tpl.html, text: tpl.text },
+    `Password Changed Alert (${username})`,
+    {
+      ...options,
+      recipientName: fullName || username,
+      recipientRole: 'User',
+      targetId: username,
+      templateType: 'PASSWORD_CHANGED',
+      allowDuplicate: true
+    }
+  );
 }
 
+export { renderAvailabilityAlertTemplate };

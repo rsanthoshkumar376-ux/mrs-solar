@@ -1,9 +1,12 @@
+import './instrument.js';
 import cron from 'node-cron';
 import fs from 'fs/promises';
 import http from 'http';
 import app, { connectDB, seedAdmin, uploadsPath } from './app.js';
+import { captureBackendException } from './instrument.js';
 import { runDailyInterestAndPenaltyCheck } from './utils/scheduler.js';
 import { initSocketIO } from './utils/socketManager.js';
+import { runAvailabilityProbe } from './utils/uptimeMonitor.js';
 
 const PORT = process.env.PORT || 5000;
 
@@ -18,6 +21,7 @@ cron.schedule('30 3 * * *', async () => {
     console.log('[Cron] Running morning 9 AM IST daily check — sending due-date emails...');
     await runDailyInterestAndPenaltyCheck(new Date());
   } catch (err) {
+    captureBackendException(err, { tags: { module: 'cron', schedule: '0900_ist' } });
     console.error('[Cron] Error running morning daily audit:', err);
   }
 });
@@ -28,7 +32,18 @@ cron.schedule('0 0 * * *', async () => {
     console.log('[Cron] Running midnight UTC penalty and status update...');
     await runDailyInterestAndPenaltyCheck(new Date());
   } catch (err) {
+    captureBackendException(err, { tags: { module: 'cron', schedule: 'midnight_utc' } });
     console.error('[Cron] Error running midnight audit:', err);
+  }
+});
+
+// Availability Monitor — checks Frontend, Backend, and DB every 5 minutes and emits downtime/recovery alerts on transition
+cron.schedule('*/5 * * * *', async () => {
+  try {
+    await runAvailabilityProbe({ triggeredBy: 'scheduler', sendAlerts: true });
+  } catch (err) {
+    captureBackendException(err, { tags: { module: 'availability_scheduler' } });
+    console.warn('[Availability Scheduler] Note:', err?.message);
   }
 });
 
@@ -64,6 +79,7 @@ async function startServer() {
 // Only start listening if run directly (not in Vercel serverless)
 if (!process.env.VERCEL) {
   startServer().catch(err => {
+    captureBackendException(err, { tags: { module: 'startup' } });
     console.error('Failed to start server:', err);
   });
 }

@@ -1,6 +1,7 @@
 import { db } from '../database/db.js';
 import { recalculateCustomerEmiStatus } from './calculations.js';
 import { sendDueReminderEmail } from './email.js';
+import { evaluateScheduledPayrollCycle } from './salaryPerformanceEngine.js';
 
 /**
  * Returns Indian Standard Time (IST, UTC+5:30) calendar date string in YYYY-MM-DD format.
@@ -101,6 +102,11 @@ export async function runDailyInterestAndPenaltyCheck(checkDate = new Date(), op
 
     console.log(`[Scheduler] Completed daily audit for ${auditDate} in ${durationMs}ms: ${updatedCount} customers checked, ${totalNotificationsCreated} notifications created.`);
 
+    // Trigger automated payroll cut-off reminders / draft preparation safely
+    await evaluateScheduledPayrollCycle(checkDate).catch((pErr) =>
+      console.warn('[Scheduler] Payroll schedule evaluation skipped:', pErr?.message)
+    );
+
     return {
       success: true,
       alreadyRun: false,
@@ -142,7 +148,7 @@ async function processCustomerNotifications(customerId, oldCustomer, newCustomer
   const threeDaysLaterStr = threeDaysLater.toISOString().split('T')[0];
 
   // Check EMIs in schedule
-  for (const emi of newCustomer.emiSchedule) {
+  for (const emi of Array.isArray(newCustomer?.emiSchedule) ? newCustomer.emiSchedule : []) {
     if (emi.status === 'Paid') continue;
 
     // 1. EMI due in 3 days → Customer Reminder (notification + email)

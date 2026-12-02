@@ -7,6 +7,7 @@ import {
   Send, KeyRound, Wrench, ChevronDown, Check, X, Shield,
   Sun, Zap, Building, AlertCircle
 } from 'lucide-react';
+import TurnstileWidget from '../../components/TurnstileWidget.jsx';
 
 const TN_DISTRICTS = [
   'Thiruvallur', 'Chennai', 'Kanchipuram', 'Chengalpattu', 'Vellore',
@@ -35,6 +36,8 @@ export default function ManagerCustomerManager({ workers = [] }) {
   const [actionLoading, setActionLoading] = useState(false);
   const [successMsg, setSuccessMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const [custTurnstileToken, setCustTurnstileToken] = useState('');
+  const [custTurnstileReset, setCustTurnstileReset] = useState(0);
 
   // Assign Worker Modal
   const [assignModalCustomer, setAssignModalCustomer] = useState(null);
@@ -88,12 +91,20 @@ export default function ManagerCustomerManager({ workers = [] }) {
   // Add Customer Submit
   const handleAddCustomerSubmit = async (e) => {
     e.preventDefault();
+    if (!custTurnstileToken) {
+      setErrorMsg(isTa ? 'தயவுசெய்து பாதுகாப்பு சரிபார்ப்பு முடியும் வரை காத்திருக்கவும்.' : 'Security verification is still running or failed. Please retry.');
+      return;
+    }
     setActionLoading(true);
     setErrorMsg('');
     setSuccessMsg('');
 
     try {
-      const res = await api.post('/manager/customers', formData);
+      const res = await api.post(
+        '/manager/customers',
+        { ...formData, turnstileToken: custTurnstileToken },
+        { headers: { 'x-turnstile-token': custTurnstileToken } }
+      );
       setSuccessMsg(res.data.message || 'Customer registered successfully!');
       
       // Reset form
@@ -115,8 +126,10 @@ export default function ManagerCustomerManager({ workers = [] }) {
       setViewMode('list');
       fetchCustomers();
     } catch (err) {
-      setErrorMsg(err.response?.data?.message || 'Failed to register customer');
+      setErrorMsg(err.response?.data?.error || err.response?.data?.message || 'Failed to register customer');
     } finally {
+      setCustTurnstileToken('');
+      setCustTurnstileReset((prev) => prev + 1);
       setActionLoading(false);
     }
   };
@@ -433,6 +446,16 @@ export default function ManagerCustomerManager({ workers = [] }) {
                 className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs text-slate-800 dark:text-slate-200 outline-none focus:border-teal-500 font-mono"
               />
             </div>
+
+            <TurnstileWidget
+              appearance="interaction-only"
+              action="manager_customer_register"
+              compact
+              resetTrigger={custTurnstileReset}
+              onVerify={(tok) => setCustTurnstileToken(tok)}
+              onExpire={() => setCustTurnstileToken('')}
+              onError={(msg) => setErrorMsg(msg || 'Security verification failed. Please retry.')}
+            />
 
             {/* SUBMIT BUTTON */}
             <div className="flex items-center justify-end space-x-3 pt-3 border-t border-slate-100 dark:border-slate-800">

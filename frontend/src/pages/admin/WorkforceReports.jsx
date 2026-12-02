@@ -89,6 +89,37 @@ export default function WorkforceReports() {
 
         <div className="flex items-center space-x-3">
           <button
+            type="button"
+            onClick={async () => {
+              try {
+                const res = await api.get('/reports/export', {
+                  params: { reportType: 'worker_performance' },
+                  responseType: 'blob'
+                });
+                const url = window.URL.createObjectURL(
+                  new Blob([res.data], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
+                );
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `MRS_SOLAR_Worker_Performance_${new Date().toISOString().split('T')[0]}.xlsx`;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                window.URL.revokeObjectURL(url);
+              } catch (err) {
+                console.error('Excel export failed:', err);
+              }
+            }}
+            className="px-4 py-2.5 bg-[#0B1F3A] hover:bg-[#1E3A5F] text-amber-300 border border-amber-400/40 rounded-xl text-xs font-bold shadow-md flex items-center space-x-2 transition-all active:scale-95"
+          >
+            <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+              <polyline points="14 2 14 8 20 8" />
+              <path d="M8 13h8M8 17h8M10 9H8" />
+            </svg>
+            <span>Export Excel (.xlsx)</span>
+          </button>
+          <button
             onClick={handleExportCSV}
             className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-white rounded-xl text-xs font-bold shadow-md flex items-center space-x-2 transition-all active:scale-95"
           >

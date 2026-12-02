@@ -13,23 +13,24 @@
     <meta name="apple-mobile-web-app-title" content="MRS SOLAR" />
     <meta name="description" content="MRS SOLAR provides flexible, interest-reducing solar panel installation financing. Manage your monthly EMIs and loan statements." />
     <title>MRS SOLAR – Solar Panel Loan Management App</title>
-    <!-- Google Fonts Inter -->
+    <!-- Google Fonts Inter & Noto Sans Tamil -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=Noto+Sans+Tamil:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
 
     <!-- Global Pre-bundle Fail-safe Declarations -->
     <script>
       // Immunity Polyfill: Guarantees 'isTa' is always defined globally across any legacy or active chunk
       var isTa = false;
       try {
-        var currentLang = localStorage.getItem('mrs_solar_lang') || localStorage.getItem('language') || 'en';
-        isTa = (currentLang === 'ta');
+        var currentLang = localStorage.getItem('mrs_solar_lang') || localStorage.getItem('i18nextLng') || localStorage.getItem('language') || 'en';
+        isTa = currentLang.toLowerCase().startsWith('ta');
       } catch (e) {
         isTa = false;
       }
       window.isTa = isTa;
       window.lang = isTa ? 'ta' : 'en';
+      document.documentElement.lang = window.lang;
     </script>
   </head>
   <body class="bg-slate-950 text-slate-100">

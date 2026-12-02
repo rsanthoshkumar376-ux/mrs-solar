@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import { useAuth } from '../../context/AuthContext.jsx';
 import api from '../../utils/api.js';
 import { formatCurrency } from '../../utils/format.js';
-import { translations, getLanguage } from '../../utils/translations.js';
+import { translations } from '../../utils/translations.js';
 import {
   Users, CheckCircle2, Clock, AlertCircle, Award, Target,
   FileCheck, PlusCircle, ArrowUpRight, Calendar, UserCheck,
@@ -21,19 +22,26 @@ import ManagerEmailLogs from './ManagerEmailLogs.jsx';
 import ManagerActivityLogs from './ManagerActivityLogs.jsx';
 import ManagerWhatsAppEngine from '../../components/ManagerWhatsAppEngine.jsx';
 import ManagerInventoryTracker from '../../components/ManagerInventoryTracker.jsx';
+import { trackEvent } from '../../utils/posthog.js';
+import { AnimatePresence } from 'framer-motion';
+import {
+  SolarKpiCard,
+  SolarLoadingState,
+  SolarSuccessBadge
+} from '../../components/MotionPrimitives.jsx';
+const OperationsMapPanel = React.lazy(() => import('../../components/OperationsMapPanel.jsx'));
+
+const ExcelReportsCenter = React.lazy(() => import('../../components/ExcelReportsCenter.jsx'));
+const ManagerTeamPerformancePanel = React.lazy(() => import('../../components/ManagerTeamPerformancePanel.jsx'));
+const WorkerRecruitmentPanel = React.lazy(() => import('../../components/WorkerRecruitmentPanel.jsx'));
 
 export default function ManagerDashboard() {
   const { user } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
-  const [lang, setLang] = useState(getLanguage);
+  const { t: i18t, i18n } = useTranslation();
+  const lang = (i18n.resolvedLanguage || i18n.language || 'en').toLowerCase().startsWith('ta') ? 'ta' : 'en';
   const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    const handleLangChange = () => setLang(getLanguage());
-    window.addEventListener('language-change', handleLangChange);
-    return () => window.removeEventListener('language-change', handleLangChange);
-  }, []);
 
   const t = translations[lang] || translations.en;
   const isTa = lang === 'ta';
@@ -45,10 +53,12 @@ export default function ManagerDashboard() {
     const tabParam = searchParams.get('tab');
     if (tabParam) return tabParam;
     if (location.pathname.includes('/support')) return 'support';
+    if (location.pathname.includes('/map')) return 'map';
     if (location.pathname.includes('/whatsapp')) return 'whatsapp';
     if (location.pathname.includes('/inventory') || location.pathname.includes('/warehouse')) return 'inventory';
     if (location.pathname.includes('/assign') || location.pathname.includes('/tasks')) return 'assign';
     if (location.pathname.includes('/targets')) return 'targets';
+    if (location.pathname.includes('/recruitment')) return 'recruitment';
     if (location.pathname.includes('/team') || location.pathname.includes('/members') || location.pathname.includes('/workers')) return 'workers';
     if (location.pathname.includes('/attendance') || location.pathname.includes('/leaves')) return 'attendance';
     if (location.pathname.includes('/leads') || location.pathname.includes('/reports')) return 'leads';
@@ -64,6 +74,10 @@ export default function ManagerDashboard() {
   const handleTabClick = (tabId) => {
     setActiveTab(tabId);
     setSearchParams({ tab: tabId });
+    trackEvent('manager_tab_switched', {
+      portal_section: 'manager',
+      tab: tabId
+    });
   };
   
   // Data state
@@ -136,6 +150,10 @@ export default function ManagerDashboard() {
 
   useEffect(() => {
     fetchDashboardData();
+    trackEvent('manager_dashboard_viewed', {
+      portal_section: 'manager',
+      initial_tab: activeTab
+    });
   }, []);
 
   const fetchDashboardData = async () => {
@@ -519,28 +537,22 @@ export default function ManagerDashboard() {
   const activeTasks = tasks.filter(t => ['Assigned', 'Accepted', 'In Progress'].includes(t.status));
   const openSupportCount = supportTickets.filter(t => t.status === 'open' || t.status === 'pending').length;
 
-  if (loading) {
-    return (
-      <div className="flex flex-col items-center justify-center min-h-[60vh]">
-        <div className="w-10 h-10 border-4 border-teal-600 border-t-transparent rounded-full animate-spin mb-3" />
-        <p className="text-xs font-semibold text-slate-500">Loading Team Manager Portal...</p>
-      </div>
-    );
+  if (loading && activeTab !== 'map' && activeTab !== 'reports') {
+    return <SolarLoadingState label={i18t('manager.loadingPortal')} className="min-h-[60vh]" />;
   }
 
   return (
     <div className="space-y-6">
       
       {/* Alert Banners */}
-      {successMsg && (
-        <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-sm font-semibold flex items-center justify-between animate-fadeIn">
-          <div className="flex items-center space-x-2">
-            <CheckCircle2 className="w-5 h-5 text-emerald-500" />
-            <span>{successMsg}</span>
+      <AnimatePresence>
+        {successMsg && (
+          <div className="relative">
+            <SolarSuccessBadge message={successMsg} />
+            <button onClick={() => setSuccessMsg('')} className="absolute top-3 right-3 text-emerald-700 dark:text-emerald-300 hover:opacity-75"><X className="w-4 h-4" /></button>
           </div>
-          <button onClick={() => setSuccessMsg('')}><X className="w-4 h-4" /></button>
-        </div>
-      )}
+        )}
+      </AnimatePresence>
       {errorMsg && (
         <div className="p-4 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 text-red-800 dark:text-red-200 text-sm font-semibold flex items-center justify-between animate-fadeIn">
           <div className="flex items-center space-x-2">
@@ -608,81 +620,86 @@ export default function ManagerDashboard() {
 
       {/* KPI METRIC CARDS */}
       <div className="grid grid-cols-2 lg:grid-cols-6 gap-3 sm:gap-4">
-        <div 
+        <SolarKpiCard
+          index={0}
+          interactive
           onClick={() => setActiveTab('support')}
-          className="p-4 rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border-2 border-amber-300 dark:border-amber-700 shadow-sm cursor-pointer hover:shadow-md transition-all"
+          className="p-4 rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border-2 border-[#FFB703]/70 dark:border-amber-700 shadow-sm cursor-pointer hover:shadow-md transition-shadow"
         >
           <div className="flex items-center justify-between text-amber-700 dark:text-amber-300 mb-2">
             <span className="text-xs font-bold">{isTa ? 'நேரடி உதவி' : 'Live Support'}</span>
-            <Headphones className="w-4 h-4 text-amber-500" />
+            <Headphones className="w-4 h-4 text-[#FFB703]" />
           </div>
           <p className="text-2xl font-black text-amber-600 dark:text-amber-400">{openSupportCount}</p>
           <span className="text-[10px] text-amber-600 dark:text-amber-400 font-semibold">{isTa ? 'புதிய கோரிக்கைகள்' : 'New Escalations'}</span>
-        </div>
+        </SolarKpiCard>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+        <SolarKpiCard index={1} className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 mb-2">
             <span className="text-xs font-semibold">{isTa ? 'குழு உறுப்பினர்கள்' : 'Team Members'}</span>
             <Users className="w-4 h-4 text-teal-500" />
           </div>
           <p className="text-2xl font-black text-slate-800 dark:text-white">{teamMembers.length}</p>
           <span className="text-[10px] text-teal-600 dark:text-teal-400 font-semibold">{isTa ? 'களப்பணியாளர்கள்' : 'Supervised Workers'}</span>
-        </div>
+        </SolarKpiCard>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+        <SolarKpiCard index={2} className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 mb-2">
             <span className="text-xs font-semibold">{isTa ? 'அனுமதி நிலுவை' : 'Pending Approvals'}</span>
             <AlertCircle className="w-4 h-4 text-amber-500" />
           </div>
           <p className="text-2xl font-black text-amber-600 dark:text-amber-400">{pendingApprovals.length}</p>
           <span className="text-[10px] text-amber-600 dark:text-amber-400 font-semibold">{isTa ? 'சமர்ப்பிப்புகள்' : 'Review Submissions'}</span>
-        </div>
+        </SolarKpiCard>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+        <SolarKpiCard index={3} className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 mb-2">
             <span className="text-xs font-semibold">{isTa ? 'செயலில் உள்ளவை' : 'Active Tasks'}</span>
             <Clock className="w-4 h-4 text-blue-500" />
           </div>
           <p className="text-2xl font-black text-blue-600 dark:text-blue-400">{activeTasks.length}</p>
           <span className="text-[10px] text-slate-500 font-semibold">{isTa ? 'நடைமுறையில்' : 'In Progress'}</span>
-        </div>
+        </SolarKpiCard>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+        <SolarKpiCard index={4} className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 mb-2">
             <span className="text-xs font-semibold">{isTa ? 'நிறைவடைந்தது' : 'Completed'}</span>
             <CheckCircle2 className="w-4 h-4 text-emerald-500" />
           </div>
           <p className="text-2xl font-black text-emerald-600 dark:text-emerald-400">{completedTasks.length}</p>
           <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold">{isTa ? 'அனுமதிக்கப்பட்டது' : 'Approved Work'}</span>
-        </div>
+        </SolarKpiCard>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+        <SolarKpiCard index={5} className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 mb-2">
             <span className="text-xs font-semibold">{isTa ? 'விசாரணைகள்' : 'Assigned Leads'}</span>
             <Building className="w-4 h-4 text-purple-500" />
           </div>
           <p className="text-2xl font-black text-purple-600 dark:text-purple-400">{leads.length}</p>
           <span className="text-[10px] text-purple-600 dark:text-purple-400 font-semibold">{isTa ? 'முன்னேற்றம்' : 'Pipeline'}</span>
-        </div>
+        </SolarKpiCard>
       </div>
 
       {/* PORTAL TABS */}
       <div className="flex items-center space-x-1 sm:space-x-2 border-b border-slate-200 dark:border-slate-800 overflow-x-auto pb-1 scrollbar-none">
         {[
-          { id: 'dashboard', label: isTa ? 'மேலாளர் முகப்பு' : 'Overview Dashboard', icon: BarChart3 },
-          { id: 'customers', label: isTa ? 'வாடிக்கையாளர்கள்' : 'Customer Management', icon: Users, badge: managerStats.summary?.totalCustomers },
-          { id: 'workers', label: isTa ? 'பணியாளர்கள்' : 'Worker Management', icon: Briefcase, badge: managerStats.summary?.totalWorkers },
-          { id: 'accounts', label: isTa ? 'கணக்குகள் & பயனர் ஐடி' : 'Account Management', icon: KeyRound, badge: managerStats.summary?.pendingAccountActivations },
-          { id: 'support', label: isTa ? 'வாடிக்கையாளர் நேரடி உதவி' : 'Customer Live Support', icon: Headphones, badge: openSupportCount, isHighlight: true },
-          { id: 'whatsapp', label: isTa ? 'வாட்ஸ்அப் ஆட்டோமேஷன்' : 'WhatsApp Engine', icon: MessageCircle },
-          { id: 'inventory', label: isTa ? 'சோலார் கிடங்கு இருப்பு' : 'Solar Inventory', icon: Boxes },
-          { id: 'approvals', label: isTa ? 'பணி அனுமதிகள்' : 'Task Approvals', icon: FileCheck, badge: pendingApprovals.length },
+          { id: 'dashboard', label: i18t('manager.tabDashboard'), icon: BarChart3 },
+          { id: 'map', label: i18t('manager.tabMap'), icon: MapPin },
+          { id: 'customers', label: i18t('manager.tabCustomers'), icon: Users, badge: managerStats.summary?.totalCustomers },
+          { id: 'workers', label: i18t('manager.tabWorkers'), icon: Briefcase, badge: managerStats.summary?.totalWorkers },
+          { id: 'accounts', label: i18t('manager.tabAccounts'), icon: KeyRound, badge: managerStats.summary?.pendingAccountActivations },
+          { id: 'support', label: i18t('manager.tabSupport'), icon: Headphones, badge: openSupportCount, isHighlight: true },
+          { id: 'whatsapp', label: i18t('manager.tabWhatsapp'), icon: MessageCircle },
+          { id: 'inventory', label: i18t('manager.tabInventory'), icon: Boxes },
+          { id: 'approvals', label: i18t('manager.tabApprovals'), icon: FileCheck, badge: pendingApprovals.length },
           { id: 'referrals', label: isTa ? 'பரிந்துரை அனுமதிகள்' : 'Referral Approvals', icon: Gift, badge: referrals.filter(r => r.status === 'pending_approval').length, isHighlight: referrals.some(r => r.status === 'pending_approval') },
-          { id: 'assign', label: isTa ? 'பணி ஒதுக்கீடு' : 'Assign Task', icon: PlusCircle },
-          { id: 'targets', label: isTa ? 'இலக்கு பகிர்வு' : 'Target Distribution', icon: Target, badge: targets.length },
+          { id: 'assign', label: i18t('manager.tabTasks'), icon: PlusCircle },
+          { id: 'targets', label: i18t('payrollPerf.managerTabLabel'), icon: Target, badge: targets.length },
+          { id: 'recruitment', label: i18t('recruitment.dashboardTitle'), icon: Briefcase },
           { id: 'attendance', label: isTa ? 'வருகை & விடுப்புகள்' : 'Attendance & Leaves', icon: Calendar, badge: leaves.filter(l => l.status === 'Pending').length },
-          { id: 'emails', label: isTa ? 'மின்னஞ்சல் பதிவுகள்' : 'Email Invites', icon: Mail },
-          { id: 'activity', label: isTa ? 'செயல்பாட்டு பதிவுகள்' : 'Activity Logs', icon: History }
+          { id: 'emails', label: i18t('manager.tabEmails'), icon: Mail },
+          { id: 'reports', label: i18t('manager.tabReports'), icon: BarChart3 },
+          { id: 'activity', label: i18t('manager.tabActivity'), icon: History }
         ].map((tab) => {
           const Icon = tab.icon;
           const isActive = activeTab === tab.id;
@@ -995,6 +1012,25 @@ export default function ManagerDashboard() {
       )}
 
       {/* ========================================================================= */}
+      {/* TAB: ASSIGNED SOLAR INSTALLATIONS MAP (MANAGER RBAC SCOPED) */}
+      {/* ========================================================================= */}
+      {activeTab === 'map' && (
+        <React.Suspense
+          fallback={
+            <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-500">
+              Loading OpenStreetMap layers...
+            </div>
+          }
+        >
+          <OperationsMapPanel
+            roleMode="manager"
+            title="Assigned Solar Installations & Team Field Map"
+            subtitle="Interactive OpenStreetMap restricted strictly to your assigned customer sites and team technicians"
+          />
+        </React.Suspense>
+      )}
+
+      {/* ========================================================================= */}
       {/* TAB: CUSTOMER MANAGEMENT & REGISTRATION */}
       {/* ========================================================================= */}
       {(activeTab === 'customers' || activeTab === 'add-customer') && (
@@ -1049,6 +1085,40 @@ export default function ManagerDashboard() {
       {activeTab === 'inventory' && (
         <div className="animate-fade-in">
           <ManagerInventoryTracker isTa={isTa} />
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* TAB: BRANDED EXCEL (.XLSX) REPORTS CENTER */}
+      {/* ========================================================================= */}
+      {activeTab === 'reports' && (
+        <div className="animate-fade-in">
+          <React.Suspense
+            fallback={
+              <div className="p-8 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center text-xs font-bold text-slate-500">
+                Loading Excel Reporting Center...
+              </div>
+            }
+          >
+            <ExcelReportsCenter isTa={isTa} />
+          </React.Suspense>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* TAB: WORKER RECRUITMENT (ASSIGNED APPLICANTS & INTERVIEW RECOMMENDATIONS) */}
+      {/* ========================================================================= */}
+      {activeTab === 'recruitment' && (
+        <div className="animate-fade-in">
+          <React.Suspense
+            fallback={
+              <div className="p-8 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center text-xs font-bold text-slate-500">
+                Loading Worker Recruitment...
+              </div>
+            }
+          >
+            <WorkerRecruitmentPanel />
+          </React.Suspense>
         </div>
       )}
 
@@ -1974,10 +2044,20 @@ export default function ManagerDashboard() {
         </div>
       )}
 
-      {/* TAB 3: TARGET DISTRIBUTION */}
-      {activeTab === 'targets' && (
-        <div className="space-y-4">
-          <div className="flex items-center justify-between">
+      {/* TAB 3: TEAM TARGETS & PERFORMANCE + TARGET DISTRIBUTION */}
+      {(activeTab === 'targets' || activeTab === 'team-performance') && (
+        <div className="space-y-6">
+          <React.Suspense
+            fallback={
+              <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center text-xs font-bold text-slate-500">
+                Loading Team Targets & Performance...
+              </div>
+            }
+          >
+            <ManagerTeamPerformancePanel />
+          </React.Suspense>
+
+          <div className="flex items-center justify-between pt-4 border-t border-slate-200 dark:border-slate-800">
             <div>
               <h2 className="text-base font-bold text-slate-800 dark:text-white flex items-center space-x-2">
                 <Target className="w-5 h-5 text-purple-600 dark:text-purple-400" />

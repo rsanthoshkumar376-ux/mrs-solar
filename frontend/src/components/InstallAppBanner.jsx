@@ -93,11 +93,12 @@ export default function InstallAppBanner({ compact = false }) {
         <button
           type="button"
           onClick={handleOpenModal}
-          className="inline-flex items-center space-x-1.5 px-3 py-1.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white rounded-xl text-xs font-black shadow-md shadow-emerald-600/20 transition-all transform hover:scale-105 active:scale-95"
+          className="inline-flex items-center space-x-1 sm:space-x-1.5 px-2.5 sm:px-3 py-1.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white rounded-xl text-[11px] sm:text-xs font-black shadow-md shadow-emerald-600/20 transition-all transform hover:scale-105 active:scale-95 whitespace-nowrap shrink-0"
           title="Install MRS SOLAR App"
         >
-          <Zap className="w-3.5 h-3.5 text-yellow-300 animate-pulse" />
-          <span>{isTa ? 'ஆப் நிறுவல் (1-Tap)' : 'Install App (1-Tap)'}</span>
+          <Zap className="w-3.5 h-3.5 text-yellow-300 animate-pulse shrink-0" />
+          <span className="hidden sm:inline">{isTa ? 'ஆப் நிறுவல் (1-Tap)' : 'Install App (1-Tap)'}</span>
+          <span className="sm:hidden">{isTa ? 'ஆப்' : 'App'}</span>
         </button>
 
         <AppDownloadModal 

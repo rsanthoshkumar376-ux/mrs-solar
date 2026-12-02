@@ -225,7 +225,13 @@ async function initMySQLTables() {
     'ai_conversations', 'ai_messages', 'ai_analyses', 'ai_reviews', 'ai_image_analyses', 'ai_analysis_reports', 'ai_usage_logs',
     'password_change_logs',
     'support_tickets', 'support_messages', 'support_assignments', 'support_notifications', 'support_status_history',
-    'account_invitations', 'customer_assignments', 'account_activity_logs', 'password_reset_tokens', 'email_notifications'
+    'account_invitations', 'customer_assignments', 'account_activity_logs', 'password_reset_tokens', 'email_notifications',
+    'referrals', 'solar_cloud_records', 'solar_cloud_reports',
+    'visit_locations', 'geocoded_addresses', 'inventory',
+    'employee_monthly_targets', 'installation_verifications', 'monthly_performance',
+    'salary_structures', 'payroll_records', 'payroll_adjustments', 'payroll_approvals',
+    'employee_upi_details', 'payout_transactions', 'payout_webhook_logs', 'payroll_batches',
+    'worker_applications', 'worker_application_otps'
   ];
   
   try {
@@ -365,6 +371,7 @@ class MySQLDatabaseEngine {
         [JSON.stringify(updated), existing._id]
       );
       await jsonDb.updateOne(collection, query, updateData).catch(() => {});
+      invalidateCache(collection);
       return updated;
     } catch (err) {
       console.error(`MySQL updateOne error on ${collection}:`, err.message);
@@ -394,6 +401,7 @@ class MySQLDatabaseEngine {
         [existing._id]
       );
       await jsonDb.deleteOne(collection, query).catch(() => {});
+      invalidateCache(collection);
       return { deletedCount: res.affectedRows };
     } catch (err) {
       console.error(`MySQL deleteOne error on ${collection}:`, err.message);
@@ -810,6 +818,84 @@ export async function connectDB() {
 
   console.warn('⚠️ No external database credentials found. Running with local JSON database fallback.');
   return false;
+}
+
+/**
+ * Safe non-mutating database connectivity check for health probes.
+ * Never exposes connection strings, credentials, hostnames, or raw SQL errors.
+ */
+export async function checkDatabaseHealth({ timeoutMs = 4000 } = {}) {
+  const startedAt = Date.now();
+  const checkedAt = new Date().toISOString();
+
+  if (isMySQLConnected()) {
+    let timerId = null;
+    try {
+      await Promise.race([
+        mysqlPool.query('SELECT 1 AS ok'),
+        new Promise((_, reject) => {
+          timerId = setTimeout(() => reject(new Error('DB_PING_TIMEOUT')), timeoutMs);
+        })
+      ]);
+      return {
+        status: 'up',
+        latencyMs: Date.now() - startedAt,
+        checkedAt
+      };
+    } catch {
+      return {
+        status: 'down',
+        latencyMs: Date.now() - startedAt,
+        checkedAt,
+        errorCode: 'DATABASE_UNREACHABLE'
+      };
+    } finally {
+      if (timerId) clearTimeout(timerId);
+    }
+  }
+
+  if (isMongoConnected()) {
+    let timerId = null;
+    try {
+      await Promise.race([
+        mongoose.connection.db.admin().ping(),
+        new Promise((_, reject) => {
+          timerId = setTimeout(() => reject(new Error('DB_PING_TIMEOUT')), timeoutMs);
+        })
+      ]);
+      return {
+        status: 'up',
+        latencyMs: Date.now() - startedAt,
+        checkedAt
+      };
+    } catch {
+      return {
+        status: 'down',
+        latencyMs: Date.now() - startedAt,
+        checkedAt,
+        errorCode: 'DATABASE_UNREACHABLE'
+      };
+    } finally {
+      if (timerId) clearTimeout(timerId);
+    }
+  }
+
+  try {
+    await jsonDb.readCollection('users');
+    return {
+      status: 'degraded',
+      latencyMs: Date.now() - startedAt,
+      checkedAt,
+      errorCode: 'FALLBACK_MODE'
+    };
+  } catch {
+    return {
+      status: 'down',
+      latencyMs: Date.now() - startedAt,
+      checkedAt,
+      errorCode: 'DATABASE_UNREACHABLE'
+    };
+  }
 }
 
 export const db = new UnifiedDatabase();

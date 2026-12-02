@@ -5,6 +5,7 @@ import {
   Check, Copy, ChevronRight, HelpCircle, Layers, Play, ExternalLink
 } from 'lucide-react';
 import { OWNER_PAYMENT_PHONE } from '../utils/whatsapp.js';
+import { SolarModalShell } from './MotionPrimitives.jsx';
 
 export default function NewCustomerReferralModal({ isOpen, onClose, initialCode = '', onOpenCalculator }) {
   const [selectedKw, setSelectedKw] = useState(3);
@@ -103,17 +104,14 @@ Please help me book a Free Rooftop Solar Survey & Consultation for my property.`
     window.open(url, '_blank', 'noopener,noreferrer');
   };
 
-  if (!isOpen) return null;
-
   return (
-    <div 
-      className="fixed inset-0 z-[100] overflow-y-auto p-3 sm:p-4 flex items-center justify-center bg-slate-950/85 backdrop-blur-md animate-fade-in no-print"
-      onClick={onClose}
+    <SolarModalShell
+      isOpen={Boolean(isOpen)}
+      onClose={onClose}
+      zIndexClass="z-[100]"
+      backdropClassName="bg-[#0B132B]/85 backdrop-blur-md no-print"
+      panelClassName="w-full max-w-2xl bg-slate-900 border border-[#FFB703]/40 rounded-3xl shadow-2xl relative overflow-hidden my-auto max-h-[94vh] flex flex-col text-white"
     >
-      <div 
-        className="w-full max-w-2xl bg-slate-900 border border-teal-500/30 rounded-3xl shadow-2xl relative overflow-hidden my-auto max-h-[94vh] flex flex-col text-white"
-        onClick={(e) => e.stopPropagation()}
-      >
         
         {/* Background glow effects */}
         <div className="absolute top-0 right-0 w-64 h-64 bg-teal-500/10 rounded-full blur-3xl pointer-events-none"></div>
@@ -433,8 +431,6 @@ Please help me book a Free Rooftop Solar Survey & Consultation for my property.`
             </span>
           </button>
         </div>
-
-      </div>
-    </div>
+    </SolarModalShell>
   );
 }

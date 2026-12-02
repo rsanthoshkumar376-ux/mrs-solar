@@ -1,19 +1,30 @@
 import React, { useState, useEffect } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
+import { AnimatePresence, motion } from 'framer-motion';
 import { useAuth } from '../context/AuthContext.jsx';
 import api from '../utils/api.js';
+import LanguageSelector from './LanguageSelector.jsx';
+import {
+  MotionPage,
+  SolarDropdown,
+  SolarNotificationItem,
+  useSolarMotion
+} from './MotionPrimitives.jsx';
+import { formatDateTime } from '../utils/format.js';
 import { 
   Sun, Moon, LogOut, Menu, X, Bell, LayoutDashboard, 
   Users, DollarSign, History, Calculator, ShieldAlert,
   FolderLock, Database, CheckCircle, Mail, ChevronRight,
   Search, Languages, Mic, CreditCard, Trash2, Settings, KanbanSquare,
   Briefcase, Target, CheckSquare, Calendar, BarChart3, Wrench, Sparkles, KeyRound,
-  PlusCircle, MapPin, Eye, Headphones, MessageCircle, Boxes
+  PlusCircle, MapPin, Eye, Headphones, MessageCircle, Boxes, FileSpreadsheet
 } from 'lucide-react';
 import InstallAppBanner from './InstallAppBanner.jsx';
 import { AppUpdateModalButton } from './AppUpdateModal.jsx';
 import AiChatbot from './AiChatbot.jsx';
 import AiImageAnalyzerModal from './AiImageAnalyzerModal.jsx';
+import ErrorBoundary from './ErrorBoundary.jsx';
 import { translations, getLanguage, setLanguage } from '../utils/translations.js';
 
 export default function Layout({ children }) {
@@ -32,21 +43,18 @@ export default function Layout({ children }) {
   });
 
   // Language & Global Search States
-  const [lang, setLang] = useState(getLanguage);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState([]);
   const [searchOpen, setSearchOpen] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [showAiScanner, setShowAiScanner] = useState(false);
 
-  useEffect(() => {
-    const handleLangChange = () => setLang(getLanguage());
-    window.addEventListener('language-change', handleLangChange);
-    return () => window.removeEventListener('language-change', handleLangChange);
-  }, []);
+  const { t: i18t, i18n } = useTranslation();
+  const lang = (i18n.resolvedLanguage || i18n.language || 'en').toLowerCase().startsWith('ta') ? 'ta' : 'en';
 
   const t = translations[lang] || translations.en;
   const isTa = lang === 'ta';
+  const { prefersReduced, isMobile, ease } = useSolarMotion();
 
   // Global hotkey Ctrl+K / Cmd+K for fast search
   useEffect(() => {
@@ -204,48 +212,56 @@ export default function Layout({ children }) {
     navigate('/login');
   };
 
-  // Define navigation links based on role
+  // Define navigation links based on role (translated cleanly via i18next)
   const adminLinks = [
-    { label: t.dashboard || 'Dashboard', path: '/admin', icon: LayoutDashboard },
-    { label: t.employeesTeams || 'Employees & Teams', path: '/admin/employees', icon: Users },
-    { label: t.leadsCrm || 'Leads & CRM', path: '/admin/leads', icon: KanbanSquare },
-    { label: t.tasksApprovals || 'Tasks & Approvals', path: '/admin/tasks', icon: CheckSquare },
-    { label: t.targetManagement || 'Target Management', path: '/admin/targets', icon: Target },
-    { label: t.solarInstallations || 'Solar Installations', path: '/admin/projects', icon: Wrench },
-    { label: t.customers || 'Customers', path: '/admin/customers', icon: Users },
-    { label: t.attendanceLeaves || 'Attendance & Leaves', path: '/admin/attendance', icon: Calendar },
-    { label: t.workforceReports || 'Workforce Reports', path: '/admin/reports', icon: BarChart3 },
-    { label: t.aiRecognitionHub || 'AI Recognition Hub', path: '/admin/ai-vision', icon: Eye },
-    { label: t.aiVisionAnalytics || 'AI Vision Analytics', path: '/admin/ai-dashboard', icon: Sparkles },
-    { label: t.securityPasswords || 'Security & Passwords', path: '/admin/security-passwords', icon: KeyRound },
-    { label: t.customerLiveSupport || 'Customer Live Support', path: '/admin#support-monitoring', icon: Headphones },
-    { label: t.settings || 'Settings', path: '/admin/settings', icon: Settings }
+    { label: i18t('nav.ownerDashboard'), path: '/admin', icon: LayoutDashboard },
+    { label: i18t('nav.employeesTeams'), path: '/admin/employees', icon: Users },
+    { label: i18t('nav.leadsCrm'), path: '/admin/leads', icon: KanbanSquare },
+    { label: i18t('nav.tasksApprovals'), path: '/admin/tasks', icon: CheckSquare },
+    { label: i18t('nav.targetManagement'), path: '/admin/targets', icon: Target },
+    { label: i18t('nav.salaryPerformance'), path: '/admin/salary-performance', icon: DollarSign },
+    { label: i18t('nav.workerRecruitment'), path: '/admin/recruitment', icon: Briefcase },
+    { label: i18t('nav.solarInstallations'), path: '/admin/projects', icon: Wrench },
+    { label: i18t('nav.installationMap'), path: '/admin/map', icon: MapPin },
+    { label: i18t('nav.customers'), path: '/admin/customers', icon: Users },
+    { label: i18t('nav.attendanceLeaves'), path: '/admin/attendance', icon: Calendar },
+    { label: i18t('nav.workforceReports'), path: '/admin/reports', icon: BarChart3 },
+    { label: i18t('nav.excelReports'), path: '/admin/excel-reports', icon: FileSpreadsheet },
+    { label: i18t('nav.aiRecognitionHub'), path: '/admin/ai-vision', icon: Eye },
+    { label: i18t('nav.aiVisionAnalytics'), path: '/admin/ai-dashboard', icon: Sparkles },
+    { label: i18t('nav.productAnalytics'), path: '/admin/analytics', icon: BarChart3 },
+    { label: i18t('nav.securityPasswords'), path: '/admin/security-passwords', icon: KeyRound },
+    { label: i18t('nav.customerLiveSupport'), path: '/admin#support-monitoring', icon: Headphones },
+    { label: i18t('nav.settings'), path: '/admin/settings', icon: Settings }
   ];
 
   const managerLinks = [
-    { label: isTa ? 'மேலாளர் முகப்பு' : 'Manager Dashboard', path: '/manager', icon: LayoutDashboard },
-    { label: isTa ? 'வாடிக்கையாளர் மேலாண்மை' : 'Customer Management', path: '/manager?tab=customers', icon: Users },
-    { label: isTa ? 'பணியாளர் மேலாண்மை' : 'Worker Management', path: '/manager?tab=workers', icon: Briefcase },
-    { label: isTa ? 'பணிகள் ஒதுக்கீடு' : 'Task Management', path: '/manager?tab=tasks', icon: CheckSquare },
-    { label: isTa ? 'கணக்குகள் & பயனர் ஐடி' : 'Account Management', path: '/manager?tab=accounts', icon: KeyRound },
-    { label: isTa ? 'வாடிக்கையாளர் நேரடி உதவி' : 'Customer Live Support', path: '/manager?tab=support', icon: Headphones },
-    { label: isTa ? 'வாட்ஸ்அப் ஆட்டோமேஷன்' : 'WhatsApp Automation', path: '/manager?tab=whatsapp', icon: MessageCircle },
-    { label: isTa ? 'சோலார் கிடங்கு இருப்பு' : 'Solar Inventory', path: '/manager?tab=inventory', icon: Boxes },
-    { label: isTa ? 'மின்னஞ்சல் பதிவுகள்' : 'Email Notifications', path: '/manager?tab=emails', icon: Mail },
-    { label: isTa ? 'அறிக்கைகள்' : 'Reports', path: '/manager?tab=reports', icon: BarChart3 },
-    { label: isTa ? 'செயல்பாட்டு பதிவுகள்' : 'Activity Logs', path: '/manager?tab=activity', icon: History }
+    { label: i18t('nav.managerDashboard'), path: '/manager', icon: LayoutDashboard },
+    { label: i18t('nav.salaryPerformance'), path: '/manager?tab=targets', icon: Target },
+    { label: i18t('nav.workerRecruitment'), path: '/manager?tab=recruitment', icon: Briefcase },
+    { label: i18t('nav.managerCustomers'), path: '/manager?tab=customers', icon: Users },
+    { label: i18t('nav.managerWorkers'), path: '/manager?tab=workers', icon: Users },
+    { label: i18t('nav.managerTasks'), path: '/manager?tab=tasks', icon: CheckSquare },
+    { label: i18t('nav.managerMap'), path: '/manager?tab=map', icon: MapPin },
+    { label: i18t('nav.managerAccounts'), path: '/manager?tab=accounts', icon: KeyRound },
+    { label: i18t('nav.managerSupport'), path: '/manager?tab=support', icon: Headphones },
+    { label: i18t('nav.managerWhatsapp'), path: '/manager?tab=whatsapp', icon: MessageCircle },
+    { label: i18t('nav.managerInventory'), path: '/manager?tab=inventory', icon: Boxes },
+    { label: i18t('nav.managerEmails'), path: '/manager?tab=emails', icon: Mail },
+    { label: i18t('nav.managerReports'), path: '/manager?tab=reports', icon: BarChart3 },
+    { label: i18t('nav.managerActivity'), path: '/manager?tab=activity', icon: History }
   ];
 
   const workerLinks = [
-    { label: t.myTasks || 'My Tasks', path: '/worker/tasks', icon: CheckSquare },
-    { label: t.myTargets || 'My Targets', path: '/worker/targets', icon: Target },
-    { label: t.myAttendance || 'My Attendance', path: '/worker/attendance', icon: Calendar },
-    { label: t.customerVisits || 'Customer Visits', path: '/worker/leads', icon: MapPin }
+    { label: i18t('nav.workerTasks'), path: '/worker/tasks', icon: CheckSquare },
+    { label: i18t('nav.workerTargets'), path: '/worker/targets', icon: Target },
+    { label: i18t('nav.workerAttendance'), path: '/worker/attendance', icon: Calendar },
+    { label: i18t('nav.workerVisits'), path: '/worker/leads', icon: MapPin }
   ];
 
   const customerLinks = [
-    { label: t.myDashboard, path: '/customer', icon: LayoutDashboard },
-    { label: t.paymentHistory, path: '/customer/payments', icon: History }
+    { label: i18t('myDashboard'), path: '/customer', icon: LayoutDashboard },
+    { label: i18t('paymentHistory'), path: '/customer/payments', icon: History }
   ];
 
   const links = user?.role === 'admin' 
@@ -273,7 +289,7 @@ export default function Layout({ children }) {
       ]
     : user?.role === 'worker'
     ? [
-        { label: t.teamDashboard || 'Dashboard', path: '/worker', icon: LayoutDashboard },
+        { label: i18t('myDashboard') || 'Dashboard', path: '/worker', icon: LayoutDashboard },
         { label: t.myTasks || 'My Tasks', path: '/worker/tasks', icon: CheckSquare },
         { label: t.myTargets || 'Targets', path: '/worker/targets', icon: Target },
         { label: t.myAttendance || 'Attendance', path: '/worker/attendance', icon: Calendar }
@@ -284,27 +300,33 @@ export default function Layout({ children }) {
     <div className="min-h-screen flex bg-slate-50 dark:bg-slate-900 transition-colors duration-300">
       
       {/* MOBILE SIDEBAR COVER */}
-      {sidebarOpen && (
-        <div 
-          className="fixed inset-0 z-40 bg-slate-900/40 backdrop-blur-sm lg:hidden"
-          onClick={() => setSidebarOpen(false)}
-        ></div>
-      )}
+      <AnimatePresence>
+        {sidebarOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: prefersReduced ? 0.01 : 0.18 }}
+            className="fixed inset-0 z-40 bg-[#0B132B]/50 backdrop-blur-sm lg:hidden"
+            onClick={() => setSidebarOpen(false)}
+          />
+        )}
+      </AnimatePresence>
 
       {/* SIDEBAR COMPONENT */}
       <aside 
-        className={`fixed inset-y-0 left-0 z-50 flex flex-col w-64 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 transition-transform duration-300 lg:translate-x-0 lg:static lg:z-0 ${
+        className={`fixed inset-y-0 left-0 z-50 flex flex-col w-64 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B132B] transition-transform duration-300 ease-out lg:translate-x-0 lg:static lg:z-0 ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
         {/* Sidebar Header */}
         <div className="flex items-center justify-between h-16 px-6 border-b border-slate-200 dark:border-slate-800">
           <Link to={user?.role === 'admin' ? '/admin' : user?.role === 'manager' ? '/manager' : user?.role === 'worker' ? '/worker' : '/customer'} className="flex items-center space-x-2">
-            <div className="w-8 h-8 bg-teal-600 rounded-lg flex items-center justify-center shadow-md">
-              <Sun className="w-5 h-5 text-yellow-300" />
+            <div className="w-8 h-8 bg-[#0B132B] border border-[#FFB703]/60 rounded-lg flex items-center justify-center shadow-md">
+              <Sun className="w-5 h-5 text-[#FFB703]" />
             </div>
-            <span className="font-bold text-lg text-slate-800 dark:text-white">
-              MRS <span className="text-teal-600 dark:text-teal-400">SOLAR</span>
+            <span className="font-bold text-lg text-[#0B132B] dark:text-white">
+              MRS <span className="text-amber-500">SOLAR</span>
             </span>
           </Link>
           <button 
@@ -316,7 +338,7 @@ export default function Layout({ children }) {
         </div>
 
         {/* Sidebar Navigation */}
-        <nav className="flex-1 px-4 py-6 space-y-1 overflow-y-auto">
+        <nav className="flex-1 px-4 py-6 space-y-1 overflow-y-auto" data-testid="sidebar-nav">
           {links.map((link) => {
             const Icon = link.icon;
             const currentFull = location.pathname + location.search;
@@ -325,19 +347,31 @@ export default function Layout({ children }) {
               (link.path === '/admin/settings' && location.pathname.startsWith('/admin/settings')) ||
               (link.path === '/manager' && (currentFull === '/manager' || currentFull === '/manager?tab=dashboard'));
             return (
-              <Link
+              <motion.div
                 key={link.path}
-                to={link.path}
-                onClick={() => setSidebarOpen(false)}
-                className={`flex items-center space-x-3 px-4 py-3 rounded-xl text-sm font-semibold transition-all duration-200 ${
-                  isActive
-                    ? 'bg-teal-50 dark:bg-teal-950/40 text-teal-600 dark:text-teal-400'
-                    : 'text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-900 hover:text-slate-800 dark:hover:text-slate-200'
-                }`}
+                whileTap={prefersReduced ? undefined : { scale: 0.985 }}
+                className="relative"
               >
-                <Icon className="w-5 h-5" />
-                <span>{link.label}</span>
-              </Link>
+                <Link
+                  to={link.path}
+                  onClick={() => setSidebarOpen(false)}
+                  className={`relative flex items-center space-x-3 px-4 py-3 rounded-xl text-sm font-semibold transition-colors duration-150 ${
+                    isActive
+                      ? 'text-[#0B132B] dark:text-[#FFB703]'
+                      : 'text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-900/70 hover:text-[#0B132B] dark:hover:text-slate-200'
+                  }`}
+                >
+                  {isActive && (
+                    <motion.span
+                      layoutId="mrs-sidebar-active-pill"
+                      transition={{ duration: prefersReduced ? 0.01 : isMobile ? 0.16 : 0.22, ease }}
+                      className="absolute inset-0 rounded-xl bg-amber-50/90 dark:bg-amber-500/15 border border-[#FFB703]/45 shadow-sm -z-0"
+                    />
+                  )}
+                  <Icon className={`w-5 h-5 relative z-10 transition-colors ${isActive ? 'text-amber-600 dark:text-[#FFB703]' : ''}`} />
+                  <span className="relative z-10">{link.label}</span>
+                </Link>
+              </motion.div>
             );
           })}
         </nav>
@@ -350,16 +384,16 @@ export default function Layout({ children }) {
             </div>
             <div className="flex-1 min-w-0">
               <p className="text-sm font-semibold text-slate-800 dark:text-white truncate">
-                {user?.fullName || 'MRS Solar User'}
+                {user?.fullName || i18t('common.mrsSolarUser')}
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                 {user?.role === 'admin' 
-                  ? 'Owner / Super Admin' 
+                  ? i18t('common.roleAdminBadge')
                   : user?.role === 'manager' 
-                  ? `Manager (${user?.employeeId || ''})` 
+                  ? i18t('common.roleManagerBadge', { id: user?.employeeId || '' })
                   : user?.role === 'worker' 
-                  ? `Worker (${user?.employeeId || ''})` 
-                  : `ID: ${user?.customerId || ''}`}
+                  ? i18t('common.roleWorkerBadge', { id: user?.employeeId || '' })
+                  : i18t('common.roleCustomerBadge', { id: user?.customerId || '' })}
               </p>
             </div>
           </div>
@@ -373,7 +407,7 @@ export default function Layout({ children }) {
             className="flex items-center justify-center space-x-2 w-full mt-2.5 px-4 py-2 bg-slate-100 hover:bg-teal-50 dark:bg-slate-800/80 dark:hover:bg-teal-950/40 text-slate-700 dark:text-slate-300 hover:text-teal-600 dark:hover:text-teal-400 rounded-xl text-xs font-semibold transition-colors outline-none border border-transparent hover:border-teal-500/20"
           >
             <KeyRound className="w-3.5 h-3.5" />
-            <span>Change Password</span>
+            <span>{i18t('common.changePassword')}</span>
           </Link>
 
           <button
@@ -381,7 +415,7 @@ export default function Layout({ children }) {
             className="flex items-center justify-center space-x-2 w-full mt-2.5 px-4 py-2.5 bg-slate-100 hover:bg-red-50 dark:bg-slate-800/80 dark:hover:bg-red-950/30 text-slate-600 dark:text-slate-400 hover:text-red-600 dark:hover:text-red-400 rounded-xl text-sm font-semibold transition-colors outline-none"
           >
             <LogOut className="w-4 h-4" />
-            <span>{t.signOut}</span>
+            <span>{i18t('signOut')}</span>
           </button>
         </div>
       </aside>
@@ -402,12 +436,12 @@ export default function Layout({ children }) {
             </button>
             <span className="hidden md:inline text-xs font-semibold px-2.5 py-1 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 rounded-full border border-slate-200/50 dark:border-slate-700/50">
               {user?.role === 'admin' 
-                ? (t.roleAdmin || 'Owner / Super Admin')
+                ? i18t('roleAdmin')
                 : user?.role === 'manager'
-                ? (lang === 'ta' ? 'மேலாளர் தளம்' : 'Team Manager Portal')
+                ? i18t('nav.teamManagerPortal')
                 : user?.role === 'worker'
-                ? (lang === 'ta' ? 'களப்பணியாளர் தளம்' : 'Workforce Portal')
-                : t.roleCustomer}
+                ? i18t('nav.workforcePortal')
+                : i18t('roleCustomer')}
             </span>
           </div>
 
@@ -431,95 +465,63 @@ export default function Layout({ children }) {
                   className={`absolute right-2 p-1 rounded-lg transition-colors ${
                     isListening ? 'text-red-500 animate-pulse' : 'text-slate-400 hover:text-teal-600 dark:hover:text-teal-400'
                   }`}
-                  title={isListening ? 'Listening... Speak now' : 'Voice Search'}
+                  title={isListening ? i18t('nav.voiceListening') : i18t('nav.voiceSearch')}
                 >
                   <Mic className="w-3.5 h-3.5" />
                 </button>
               </div>
 
               {/* Floating Live Search Results Dropdown */}
-              {searchOpen && searchResults.length > 0 && (
-                <>
-                  <div className="fixed inset-0 z-40" onClick={() => setSearchOpen(false)}></div>
-                  <div className="absolute left-0 right-0 mt-2 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl z-50 overflow-hidden divide-y divide-slate-100 dark:divide-slate-800">
-                    {searchResults.map((c) => (
-                      <button
-                        key={c._id}
-                        type="button"
-                        onClick={() => {
-                          setSearchOpen(false);
-                          setSearchQuery('');
-                          navigate(`/admin/customers/${c._id}`);
-                        }}
-                        className="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-teal-50/60 dark:hover:bg-slate-900/60 transition-colors"
-                      >
-                        <div className="min-w-0 pr-2">
-                          <p className="font-bold text-xs text-slate-800 dark:text-white truncate">{c.fullName}</p>
-                          <p className="text-[10px] text-slate-500 font-mono">{c.customerId} • {c.mobileNumber}</p>
-                        </div>
-                        <span className={`text-[9px] font-bold px-2 py-0.5 rounded-full uppercase border shrink-0 ${
-                          c.paymentStatus === 'Paid'
-                            ? 'bg-emerald-50 text-emerald-600 border-emerald-200/40'
-                            : c.paymentStatus === 'Overdue'
-                            ? 'bg-red-50 text-red-600 border-red-200/40'
-                            : 'bg-orange-50 text-orange-600 border-orange-200/40'
-                        }`}>
-                          {c.paymentStatus}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </>
-              )}
+              <SolarDropdown
+                isOpen={searchOpen && searchResults.length > 0}
+                onClose={() => setSearchOpen(false)}
+                className="absolute left-0 right-0 mt-2 bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl z-50 overflow-hidden divide-y divide-slate-100 dark:divide-slate-800"
+              >
+                {searchResults.map((c) => (
+                  <button
+                    key={c._id}
+                    type="button"
+                    onClick={() => {
+                      setSearchOpen(false);
+                      setSearchQuery('');
+                      navigate(`/admin/customers/${c._id}`);
+                    }}
+                    className="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-amber-50/70 dark:hover:bg-slate-900/60 transition-colors"
+                  >
+                    <div className="min-w-0 pr-2">
+                      <p className="font-bold text-xs text-slate-800 dark:text-white truncate">{c.fullName}</p>
+                      <p className="text-[10px] text-slate-500 font-mono">{c.customerId} • {c.mobileNumber}</p>
+                    </div>
+                    <span className={`text-[9px] font-bold px-2 py-0.5 rounded-full uppercase border shrink-0 ${
+                      c.paymentStatus === 'Paid'
+                        ? 'bg-emerald-50 text-emerald-600 border-emerald-200/40'
+                        : c.paymentStatus === 'Overdue'
+                        ? 'bg-red-50 text-red-600 border-red-200/40'
+                        : 'bg-orange-50 text-orange-600 border-orange-200/40'
+                    }`}>
+                      {c.paymentStatus}
+                    </span>
+                  </button>
+                ))}
+              </SolarDropdown>
             </div>
           )}
 
           {/* Right Header items */}
           <div className="flex items-center space-x-1.5 sm:space-x-3">
             
-            {/* Bilingual Language Switcher (EN | தமிழ்) */}
-            <div className="inline-flex items-center rounded-xl border border-slate-200 dark:border-slate-800 p-0.5 bg-slate-100 dark:bg-slate-900 text-[11px] sm:text-xs font-bold shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  setLang('en');
-                  setLanguage('en');
-                }}
-                className={`px-2 py-1 rounded-lg transition-all ${
-                  lang === 'en'
-                    ? 'bg-teal-600 text-white shadow-sm'
-                    : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-                }`}
-                title="Switch to English"
-              >
-                EN
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setLang('ta');
-                  setLanguage('ta');
-                }}
-                className={`px-2 py-1 rounded-lg transition-all ${
-                  lang === 'ta'
-                    ? 'bg-teal-600 text-white shadow-sm'
-                    : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-                }`}
-                title="தமிழுக்கு மாற்றவும்"
-              >
-                தமிழ்
-              </button>
-            </div>
+            {/* Bilingual Language Switcher (EN | தமிழ்) via react-i18next */}
+            <LanguageSelector />
 
             {/* AI Multimodal Vision Scanner Launcher */}
             <button
               type="button"
               onClick={() => setShowAiScanner(true)}
               className="inline-flex items-center space-x-1 px-2 py-1.5 sm:px-2.5 sm:py-1.5 rounded-xl bg-gradient-to-r from-teal-500/10 to-emerald-500/10 hover:from-teal-500/20 hover:to-emerald-500/20 border border-teal-500/30 text-[11px] sm:text-xs font-black text-teal-700 dark:text-teal-300 transition-all active:scale-95 shrink-0"
-              title={lang === 'ta' ? 'ஜெமினி 2.5 ஃப்ளாஷ் AI ஆய்வாளரைத் திற (EB பில், இன்வெர்ட்டர், பேனல்)' : 'Launch Gemini 2.5 Flash Vision Inspector (EB Bill, Inverter, Panels)'}
+              title={i18t('nav.aiScannerTooltip')}
             >
               <Sparkles className="w-3.5 h-3.5 text-yellow-500 animate-pulse" />
-              <span className="hidden sm:inline">{lang === 'ta' ? 'AI ஸ்கேனர்' : 'AI Scanner'}</span>
+              <span className="hidden sm:inline">{i18t('nav.aiScannerBtn')}</span>
             </button>
 
             {/* Install Mobile/Desktop App Button */}
@@ -539,107 +541,120 @@ export default function Layout({ children }) {
 
             {/* Notifications Alert Dropdown */}
             <div className="relative shrink-0">
-              <button
+              <motion.button
+                whileTap={prefersReduced ? undefined : { scale: 0.94 }}
                 onClick={() => setNotificationsOpen(!notificationsOpen)}
                 className="p-1.5 sm:p-2 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors relative"
+                aria-label="Toggle notifications"
               >
                 <Bell className="w-4 h-4 sm:w-5 sm:h-5" />
-                {unreadCount > 0 && (
-                  <span className="absolute top-1 right-1 sm:top-1.5 sm:right-1.5 w-4 h-4 bg-yellow-500 text-[10px] font-bold text-white rounded-full flex items-center justify-center animate-bounce">
-                    {unreadCount}
-                  </span>
-                )}
-              </button>
+                <AnimatePresence>
+                  {unreadCount > 0 && (
+                    <motion.span
+                      key={unreadCount}
+                      initial={prefersReduced ? false : { scale: 0.6, opacity: 0 }}
+                      animate={{ scale: 1, opacity: 1 }}
+                      exit={{ scale: 0.6, opacity: 0 }}
+                      transition={{ duration: prefersReduced ? 0.01 : 0.18, ease }}
+                      className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 bg-[#FFB703] text-[10px] font-black text-[#0B132B] rounded-full flex items-center justify-center shadow-sm"
+                    >
+                      {unreadCount}
+                    </motion.span>
+                  )}
+                </AnimatePresence>
+              </motion.button>
 
-              {notificationsOpen && (
-                <>
-                  <div className="fixed inset-0 z-40" onClick={() => setNotificationsOpen(false)}></div>
-                  <div className="absolute right-0 mt-2 w-80 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl z-50 overflow-hidden">
-                    <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex justify-between items-center bg-slate-50 dark:bg-slate-900/50">
-                      <span className="font-bold text-sm text-slate-800 dark:text-white">{t.notificationsTitle}</span>
-                      <div className="flex items-center space-x-2.5">
-                        {unreadCount > 0 && (
-                          <button 
-                            type="button"
-                            onClick={markAllRead}
-                            className="text-xs text-teal-600 dark:text-teal-400 font-semibold hover:underline"
-                          >
-                            {t.markAllRead}
-                          </button>
-                        )}
-                        {notifications.length > 0 && (
-                          <button 
-                            type="button"
-                            onClick={clearAllNotifications}
-                            className="text-xs text-red-500 hover:text-red-600 dark:text-red-400 font-semibold hover:underline flex items-center space-x-1"
-                            title={t.clearAllNotifications || 'Clear All'}
-                          >
-                            <Trash2 className="w-3 h-3" />
-                            <span>{t.clearAllNotifications || 'Clear All'}</span>
-                          </button>
-                        )}
-                      </div>
+              <SolarDropdown
+                isOpen={notificationsOpen}
+                onClose={() => setNotificationsOpen(false)}
+                className="absolute right-0 mt-2 w-80 bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl z-50 overflow-hidden"
+              >
+                <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex justify-between items-center bg-slate-50 dark:bg-slate-900/50">
+                  <span className="font-bold text-sm text-[#0B132B] dark:text-white">{t.notificationsTitle}</span>
+                  <div className="flex items-center space-x-2.5">
+                    {unreadCount > 0 && (
+                      <button 
+                        type="button"
+                        onClick={markAllRead}
+                        className="text-xs text-teal-600 dark:text-teal-400 font-semibold hover:underline"
+                      >
+                        {t.markAllRead}
+                      </button>
+                    )}
+                    {notifications.length > 0 && (
+                      <button 
+                        type="button"
+                        onClick={clearAllNotifications}
+                        className="text-xs text-red-500 hover:text-red-600 dark:text-red-400 font-semibold hover:underline flex items-center space-x-1"
+                        title={t.clearAllNotifications || 'Clear All'}
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>{t.clearAllNotifications || 'Clear All'}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/60">
+                  {notifications.length === 0 ? (
+                    <div className="p-6 text-center text-sm text-slate-500">
+                      {t.noNotifications}
                     </div>
-                    <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/60">
-                      {notifications.length === 0 ? (
-                        <div className="p-6 text-center text-sm text-slate-500">
-                          {t.noNotifications}
-                        </div>
-                      ) : (
-                        notifications.map((n) => (
-                          <div 
-                            key={n._id} 
-                            onClick={() => handleNotificationClick(n)}
-                            title="Click to open file"
-                            className={`p-4 text-xs transition-all cursor-pointer group hover:bg-teal-50/70 dark:hover:bg-slate-900 ${
-                              n.read 
-                                ? 'bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-400' 
-                                : 'bg-teal-50/30 dark:bg-teal-950/20 text-slate-800 dark:text-slate-200 font-medium'
-                            }`}
-                          >
-                            <div className="flex items-start space-x-2.5">
-                              {n.type?.includes('Overdue') ? (
-                                <ShieldAlert className="w-4 h-4 text-red-500 mt-0.5 flex-shrink-0" />
-                              ) : n.type?.includes('Payment') ? (
-                                <CheckCircle className="w-4 h-4 text-emerald-500 mt-0.5 flex-shrink-0" />
-                              ) : (
-                                <Sun className="w-4 h-4 text-yellow-500 mt-0.5 flex-shrink-0" />
-                              )}
-                              <div className="flex-1 min-w-0">
-                                <div className="flex items-center justify-between">
-                                  <p className="font-semibold text-slate-800 dark:text-white group-hover:text-teal-600 dark:group-hover:text-teal-400 transition-colors">
-                                    {n.title}
-                                  </p>
-                                  <div className="flex items-center space-x-1 shrink-0">
-                                    <button
-                                      type="button"
-                                      onClick={(e) => deleteSingleNotification(n._id, e)}
-                                      className="p-1 rounded-lg text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors opacity-70 group-hover:opacity-100"
-                                      title="Clear this notification"
-                                    >
-                                      <Trash2 className="w-3.5 h-3.5" />
-                                    </button>
-                                    <ChevronRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-teal-600 group-hover:translate-x-0.5 transition-all" />
-                                  </div>
+                  ) : (
+                    <AnimatePresence initial={false}>
+                      {notifications.map((n, idx) => (
+                        <SolarNotificationItem
+                          key={n._id || idx}
+                          index={idx}
+                          onClick={() => handleNotificationClick(n)}
+                          title={i18t('notifications.clickToOpen')}
+                          className={`p-4 text-xs transition-colors cursor-pointer group hover:bg-amber-50/50 dark:hover:bg-slate-900 ${
+                            n.read 
+                              ? 'bg-white dark:bg-[#0B132B] text-slate-600 dark:text-slate-400' 
+                              : 'bg-teal-50/30 dark:bg-teal-950/20 text-slate-800 dark:text-slate-200 font-medium'
+                          }`}
+                        >
+                          <div className="flex items-start space-x-2.5">
+                            {n.type?.includes('Overdue') ? (
+                              <ShieldAlert className="w-4 h-4 text-red-500 mt-0.5 flex-shrink-0" />
+                            ) : n.type?.includes('Payment') ? (
+                              <CheckCircle className="w-4 h-4 text-emerald-500 mt-0.5 flex-shrink-0" />
+                            ) : (
+                              <Sun className="w-4 h-4 text-[#FFB703] mt-0.5 flex-shrink-0" />
+                            )}
+                            <div className="flex-1 min-w-0">
+                              <div className="flex items-center justify-between">
+                                <p className="font-semibold text-slate-800 dark:text-white group-hover:text-teal-600 dark:group-hover:text-[#FFB703] transition-colors">
+                                  {n.title}
+                                </p>
+                                <div className="flex items-center space-x-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => deleteSingleNotification(n._id, e)}
+                                    className="p-1 rounded-lg text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors opacity-70 group-hover:opacity-100"
+                                    title={i18t('notifications.clearSingleTitle')}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                  <ChevronRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-teal-600 group-hover:translate-x-0.5 transition-all" />
                                 </div>
-                                <p className="mt-0.5 leading-relaxed">{n.message}</p>
-                                <div className="flex items-center justify-between mt-1.5 pt-1 border-t border-slate-100 dark:border-slate-850">
-                                  <p className="text-[10px] text-slate-400 dark:text-slate-500">
-                                    {new Date(n.createdAt).toLocaleDateString('en-IN', { hour: '2-digit', minute: '2-digit' })}
-                                  </p>
-                                  <span className="text-[10px] font-bold text-teal-600 dark:text-teal-400 group-hover:underline">
-                                    {t.openFile}
-                                  </span>
-                                </div>
+                              </div>
+                              <p className="mt-0.5 leading-relaxed">{n.message}</p>
+                              <div className="flex items-center justify-between mt-1.5 pt-1 border-t border-slate-100 dark:border-slate-850">
+                                <p className="text-[10px] text-slate-400 dark:text-slate-500">
+                                  {formatDateTime(n.createdAt, lang)}
+                                </p>
+                                <span className="text-[10px] font-bold text-teal-600 dark:text-teal-400 group-hover:underline">
+                                  {i18t('openFile')}
+                                </span>
                               </div>
                             </div>
                           </div>
-                        ))
-                      )}
-                    </div>
-                  </div>
-                </>
-              )}
+                        </SolarNotificationItem>
+                      ))}
+                    </AnimatePresence>
+                  )}
+                </div>
+              </SolarDropdown>
             </div>
 
           </div>
@@ -647,7 +662,11 @@ export default function Layout({ children }) {
 
         {/* PAGE CONTENT CONTAINER */}
         <main className="flex-1 overflow-y-auto p-3.5 sm:p-6 md:p-8 pb-28 sm:pb-24 lg:pb-8">
-          {children}
+          <ErrorBoundary scope={`portal:${user?.role || 'guest'}`} inline key={location.pathname}>
+            <MotionPage pageKey={location.pathname}>
+              {children}
+            </MotionPage>
+          </ErrorBoundary>
         </main>
 
         {/* 24/7 BILINGUAL AI SOLAR COPILOT */}

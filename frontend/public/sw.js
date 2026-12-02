@@ -1,5 +1,5 @@
-// MRS SOLAR Progressive Web App - Service Worker (v2.5.2 Ultra-Fast Network First)
-const CACHE_NAME = 'mrs-solar-v2.5.2';
+// MRS SOLAR Progressive Web App - Service Worker (v2.5.3 Ultra-Fast Network First)
+const CACHE_NAME = 'mrs-solar-v2.5.3';
 const STATIC_ASSETS = [
   '/',
   '/manifest.json',
@@ -45,6 +45,7 @@ self.addEventListener('fetch', (event) => {
 
   // 1. Always bypass cache for API calls, socket.io, uploads, and non-GET requests
   if (
+    url.origin !== self.location.origin ||
     event.request.method !== 'GET' ||
     url.pathname.startsWith('/api/') ||
     url.pathname.startsWith('/uploads/') ||
@@ -64,8 +65,8 @@ self.addEventListener('fetch', (event) => {
           }
           return networkResponse;
         })
-        .catch(() => {
-          return caches.match(event.request) || caches.match('/') || caches.match('/index.html');
+        .catch(async () => {
+          return (await caches.match(event.request)) || (await caches.match('/')) || (await caches.match('/index.html'));
         })
     );
     return;

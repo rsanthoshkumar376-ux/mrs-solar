@@ -1,28 +1,33 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import { useAuth } from '../../context/AuthContext.jsx';
 import api from '../../utils/api.js';
 import { formatCurrency } from '../../utils/format.js';
-import { translations, getLanguage } from '../../utils/translations.js';
+import { translations } from '../../utils/translations.js';
 import {
   CheckCircle2, Clock, AlertCircle, Award, Target,
   FileCheck, Play, Send, Camera, Upload, Calendar,
   UserCheck, Phone, MessageCircle, MapPin, Sun, Zap,
   ChevronRight, RefreshCw, X, ShieldAlert, Sparkles, AlertTriangle, KeyRound
 } from 'lucide-react';
+import { trackEvent, useFeatureFlag } from '../../utils/posthog.js';
+import { AnimatePresence } from 'framer-motion';
+import {
+  SolarKpiCard,
+  SolarLoadingState,
+  SolarSuccessBadge
+} from '../../components/MotionPrimitives.jsx';
+const OperationsMapPanel = React.lazy(() => import('../../components/OperationsMapPanel.jsx'));
+const WorkerPerformancePayrollPanel = React.lazy(() => import('../../components/WorkerPerformancePayrollPanel.jsx'));
 
 export default function WorkerDashboard() {
   const { user } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
-  const [lang, setLang] = useState(getLanguage);
+  const { t: i18t, i18n } = useTranslation();
+  const lang = (i18n.resolvedLanguage || i18n.language || 'en').toLowerCase().startsWith('ta') ? 'ta' : 'en';
   const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    const handleLangChange = () => setLang(getLanguage());
-    window.addEventListener('language-change', handleLangChange);
-    return () => window.removeEventListener('language-change', handleLangChange);
-  }, []);
 
   const t = translations[lang] || translations.en;
   const isTa = lang === 'ta';
@@ -43,6 +48,10 @@ export default function WorkerDashboard() {
 
   const handleTabClick = (tabId) => {
     setActiveTab(tabId);
+    trackEvent('worker_tab_switched', {
+      portal_section: 'worker',
+      tab: tabId
+    });
     if (tabId === 'tasks') navigate('/worker/tasks');
     else if (tabId === 'targets') navigate('/worker/targets');
     else if (tabId === 'attendance') navigate('/worker/attendance');
@@ -81,8 +90,15 @@ export default function WorkerDashboard() {
   const [successMsg, setSuccessMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
+  const smartChecklistEnabled = useFeatureFlag('worker-smart-proof-checklist', true);
+
   useEffect(() => {
     fetchWorkerData();
+    trackEvent('worker_dashboard_viewed', {
+      portal_section: 'worker',
+      initial_tab: activeTab,
+      smart_checklist_enabled: smartChecklistEnabled
+    });
   }, []);
 
   const fetchWorkerData = async () => {
@@ -135,6 +151,7 @@ export default function WorkerDashboard() {
         location: 'Field Office / Site Location'
       });
       setTodayAttendance(res.data.record);
+      trackEvent('worker_attendance_punched', { portal_section: 'worker', punch_type: 'check_in' });
       setSuccessMsg('Punched in successfully! Have a productive workday.');
       setTimeout(() => setSuccessMsg(''), 4000);
       fetchWorkerData();
@@ -167,6 +184,7 @@ export default function WorkerDashboard() {
   const handleStartTask = async (taskId) => {
     try {
       await api.post(`/workforce/tasks/${taskId}/status`, { status: 'In Progress' });
+      trackEvent('worker_task_started', { portal_section: 'worker' });
       setSuccessMsg('Task accepted! Status updated to In Progress.');
       setTimeout(() => setSuccessMsg(''), 4000);
       fetchWorkerData();
@@ -184,6 +202,11 @@ export default function WorkerDashboard() {
       await api.post(`/workforce/tasks/${selectedTaskToSubmit._id || selectedTaskToSubmit.id}/submit`, {
         completionNotes: submissionNotes,
         proofPhoto: proofPhotoUrl || 'https://images.unsplash.com/photo-1508873696983-2df5293cb395?auto=format&fit=crop&w=400&q=80'
+      });
+      trackEvent('worker_task_submitted', {
+        portal_section: 'worker',
+        task_category: selectedTaskToSubmit?.category || 'general',
+        progress: 100
       });
       setSelectedTaskToSubmit(null);
       setSubmissionNotes('');
@@ -258,27 +281,21 @@ export default function WorkerDashboard() {
   });
 
   if (loading) {
-    return (
-      <div className="flex flex-col items-center justify-center min-h-[60vh]">
-        <div className="w-10 h-10 border-4 border-teal-600 border-t-transparent rounded-full animate-spin mb-3" />
-        <p className="text-xs font-semibold text-slate-500">Loading Workforce Portal...</p>
-      </div>
-    );
+    return <SolarLoadingState label={i18t('worker.loadingPortal')} className="min-h-[60vh]" />;
   }
 
   return (
     <div className="space-y-6">
       
       {/* Alert Banners */}
-      {successMsg && (
-        <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-sm font-semibold flex items-center justify-between animate-fadeIn">
-          <div className="flex items-center space-x-2">
-            <CheckCircle2 className="w-5 h-5 text-emerald-500" />
-            <span>{successMsg}</span>
+      <AnimatePresence>
+        {successMsg && (
+          <div className="relative">
+            <SolarSuccessBadge message={successMsg} />
+            <button onClick={() => setSuccessMsg('')} className="absolute top-3 right-3 text-emerald-700 dark:text-emerald-300 hover:opacity-75"><X className="w-4 h-4" /></button>
           </div>
-          <button onClick={() => setSuccessMsg('')}><X className="w-4 h-4" /></button>
-        </div>
-      )}
+        )}
+      </AnimatePresence>
       {errorMsg && (
         <div className="p-4 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 text-red-800 dark:text-red-200 text-sm font-semibold flex items-center justify-between animate-fadeIn">
           <div className="flex items-center space-x-2">
@@ -334,41 +351,41 @@ export default function WorkerDashboard() {
       {/* CONTEXT-AWARE KPI METRIC CARDS (No duplicate repetition) */}
       {activeTab === 'tasks' && (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-          <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <SolarKpiCard index={0} className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
             <div className="flex items-center justify-between text-slate-500 mb-1">
               <span className="text-xs font-semibold">Total Assigned Tasks</span>
               <Clock className="w-4 h-4 text-blue-500" />
             </div>
             <p className="text-2xl font-black text-slate-800 dark:text-white">{tasks.length}</p>
             <span className="text-[10px] text-slate-500 font-semibold">Active workload</span>
-          </div>
+          </SolarKpiCard>
 
-          <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <SolarKpiCard index={1} className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
             <div className="flex items-center justify-between text-slate-500 mb-1">
               <span className="text-xs font-semibold">In Progress</span>
               <Play className="w-4 h-4 text-teal-500" />
             </div>
             <p className="text-2xl font-black text-teal-600 dark:text-teal-400">{inProgressTasks.length}</p>
             <span className="text-[10px] text-teal-600 font-semibold">Currently on site</span>
-          </div>
+          </SolarKpiCard>
 
-          <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <SolarKpiCard index={2} className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
             <div className="flex items-center justify-between text-slate-500 mb-1">
               <span className="text-xs font-semibold">Under Manager Review</span>
               <AlertCircle className="w-4 h-4 text-amber-500" />
             </div>
             <p className="text-2xl font-black text-amber-600 dark:text-amber-400">{pendingTasks.length}</p>
             <span className="text-[10px] text-amber-600 font-semibold">Awaiting sign-off</span>
-          </div>
+          </SolarKpiCard>
 
-          <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <SolarKpiCard index={3} className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
             <div className="flex items-center justify-between text-slate-500 mb-1">
               <span className="text-xs font-semibold">Completed & Approved</span>
               <CheckCircle2 className="w-4 h-4 text-emerald-500" />
             </div>
             <p className="text-2xl font-black text-emerald-600 dark:text-emerald-400">{approvedTasks.length}</p>
             <span className="text-[10px] text-emerald-600 font-semibold">Verified assignments</span>
-          </div>
+          </SolarKpiCard>
         </div>
       )}
 
@@ -503,10 +520,10 @@ export default function WorkerDashboard() {
       {/* PORTAL TABS */}
       <div className="flex items-center space-x-1 sm:space-x-2 border-b border-slate-200 dark:border-slate-800 overflow-x-auto pb-1 scrollbar-none">
         {[
-          { id: 'tasks', label: isTa ? 'எனது பணிகள்' : 'My Assigned Tasks', icon: Clock, badge: tasks.length },
-          { id: 'targets', label: isTa ? 'எனது இலக்குகள்' : 'My Target Tracking', icon: Target, badge: `${targetPct}%` },
-          { id: 'attendance', label: isTa ? 'வருகை & விடுப்புகள்' : 'Attendance & Leaves', icon: Calendar },
-          { id: 'leads', label: isTa ? 'வாடிக்கையாளர் ஆய்வுகள்' : 'Customer Visits', icon: MapPin, badge: assignedLeads.length }
+          { id: 'tasks', label: i18t('worker.tabTasks'), icon: Clock, badge: tasks.length },
+          { id: 'targets', label: i18t('payrollPerf.workerTabLabel'), icon: Target, badge: `${targetPct}%` },
+          { id: 'attendance', label: i18t('worker.tabAttendance'), icon: Calendar },
+          { id: 'leads', label: i18t('worker.tabVisits'), icon: MapPin, badge: assignedLeads.length }
         ].map((tab) => {
           const Icon = tab.icon;
           const isActive = activeTab === tab.id;
@@ -698,16 +715,26 @@ export default function WorkerDashboard() {
         </div>
       )}
 
-      {/* TAB 2: MY TARGET TRACKING */}
+      {/* TAB 2: MY MONTHLY TARGET & PERFORMANCE */}
       {activeTab === 'targets' && (
-        <div className="space-y-4">
-          <div className="flex items-center justify-between">
+        <div className="space-y-6">
+          <React.Suspense
+            fallback={
+              <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center text-xs font-bold text-slate-500">
+                Loading My Monthly Target & Performance...
+              </div>
+            }
+          >
+            <WorkerPerformancePayrollPanel />
+          </React.Suspense>
+
+          <div className="flex items-center justify-between pt-4 border-t border-slate-200 dark:border-slate-800">
             <div>
               <h2 className="text-base font-bold text-slate-800 dark:text-white flex items-center space-x-2">
                 <Target className="w-5 h-5 text-purple-600 dark:text-purple-400" />
-                <span>My Assigned Target Quotas</span>
+                <span>Assigned Quota Targets</span>
               </h2>
-              <p className="text-xs text-slate-500">Track your daily, weekly, and monthly achievement progress.</p>
+              <p className="text-xs text-slate-500">Additional task-level quota breakdowns assigned by your manager.</p>
             </div>
           </div>
 
@@ -881,6 +908,21 @@ export default function WorkerDashboard() {
       {/* TAB 4: CUSTOMER VISITS & LEADS */}
       {activeTab === 'leads' && (
         <div className="space-y-4">
+          <React.Suspense
+            fallback={
+              <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-500">
+                Loading assigned sites map...
+              </div>
+            }
+          >
+            <OperationsMapPanel
+              roleMode="worker"
+              compact
+              title="Assigned Work Sites & Permitted Visit Check-In"
+              subtitle="Only customers & tasks assigned to you are visible. Location is captured solely when you record a permitted visit."
+            />
+          </React.Suspense>
+
           <div className="flex items-center justify-between">
             <h2 className="text-base font-bold text-slate-800 dark:text-white flex items-center space-x-2">
               <MapPin className="w-5 h-5 text-teal-600 dark:text-teal-400" />

@@ -1,10 +1,14 @@
 import React, { useState, useEffect } from 'react';
+import { useTranslation } from 'react-i18next';
 import { 
   Gift, Copy, Check, MessageCircle, Share2, Sparkles, 
   Wallet, ArrowUpRight, CheckCircle2, ChevronDown, ChevronUp,
   UserPlus, Clock, AlertCircle, ArrowRight, ShieldCheck, Phone, MapPin, Zap
 } from 'lucide-react';
 import api from '../utils/api.js';
+import TurnstileWidget from './TurnstileWidget.jsx';
+import { AnimatePresence } from 'framer-motion';
+import { SolarKpiCard, SolarSuccessBadge } from './MotionPrimitives.jsx';
 
 export function getTierInfo(approvedCount = 0) {
   if (approvedCount === 0) {
@@ -18,13 +22,17 @@ export function getTierInfo(approvedCount = 0) {
   }
 }
 
-export default function ReferralShareCard({ customer, lang = 'en', onReferralUpdated }) {
+export default function ReferralShareCard({ customer, lang: langProp, onReferralUpdated }) {
+  const { t, i18n } = useTranslation();
+  const activeLang = langProp || ((i18n.resolvedLanguage || i18n.language || 'en').toLowerCase().startsWith('ta') ? 'ta' : 'en');
   const [copied, setCopied] = useState(false);
   const [showWalletDetails, setShowWalletDetails] = useState(true);
   const [showReferForm, setShowReferForm] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitSuccess, setSubmitSuccess] = useState(null);
   const [submitError, setSubmitError] = useState('');
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileReset, setTurnstileReset] = useState(0);
   
   // Referrals list & stats
   const [referrals, setReferrals] = useState([]);
@@ -46,7 +54,7 @@ export default function ReferralShareCard({ customer, lang = 'en', onReferralUpd
 
   const cleanId = (customer?.customerId || 'SOL1001').replace(/[^a-zA-Z0-9]/g, '');
   const referralCode = `MRS-${cleanId}`;
-  const isTa = lang === 'ta';
+  const isTa = activeLang === 'ta';
 
   // Load live referrals from backend
   const loadReferrals = async () => {
@@ -84,23 +92,32 @@ export default function ReferralShareCard({ customer, lang = 'en', onReferralUpd
 
     const cleanPhone = neighborMobile.replace(/\D/g, '').slice(-10);
     if (!neighborName.trim()) {
-      setSubmitError(isTa ? 'தயவுசெய்து நண்பர்/அக்கம்பக்கத்தினர் பெயரை உள்ளிடவும்.' : 'Please enter neighbor / friend name.');
+      setSubmitError(t('validation.enterNeighborName'));
       return;
     }
     if (cleanPhone.length !== 10) {
-      setSubmitError(isTa ? 'தயவுசெய்து சரியான 10-இலக்க மொபைல் எண்ணை உள்ளிடவும்.' : 'Please enter a valid 10-digit mobile number.');
+      setSubmitError(t('validation.invalidMobile'));
+      return;
+    }
+    if (!turnstileToken) {
+      setSubmitError(t('validation.turnstileWaiting'));
       return;
     }
 
     try {
       setSubmitting(true);
-      const res = await api.post('/referrals/submit', {
-        referredName: neighborName.trim(),
-        referredMobile: cleanPhone,
-        systemCapacityKw: Number(capacityKw) || 3,
-        district: district.trim() || 'Thiruvallur',
-        notes: notes.trim()
-      });
+      const res = await api.post(
+        '/referrals/submit',
+        {
+          referredName: neighborName.trim(),
+          referredMobile: cleanPhone,
+          systemCapacityKw: Number(capacityKw) || 3,
+          district: district.trim() || 'Thiruvallur',
+          notes: notes.trim(),
+          turnstileToken
+        },
+        { headers: { 'x-turnstile-token': turnstileToken } }
+      );
 
       setSubmitSuccess(res.data?.message || (isTa ? 'பரிந்துரை சமர்ப்பிக்கப்பட்டது! மேலாளர் மற்றும் உரிமையாளர் ஒப்புதலுக்கு அனுப்பப்பட்டுள்ளது.' : 'Referral submitted directly to Manager & Owner for confirmation!'));
       setNeighborName('');
@@ -110,8 +127,10 @@ export default function ReferralShareCard({ customer, lang = 'en', onReferralUpd
       loadReferrals();
       if (onReferralUpdated) onReferralUpdated();
     } catch (err) {
-      setSubmitError(err.response?.data?.message || (isTa ? 'பரிந்துரையை சமர்ப்பிக்க முடியவில்லை.' : 'Failed to submit referral.'));
+      setSubmitError(err.response?.data?.error || err.response?.data?.message || (isTa ? 'பரிந்துரையை சமர்ப்பிக்க முடியவில்லை.' : 'Failed to submit referral.'));
     } finally {
+      setTurnstileToken('');
+      setTurnstileReset((prev) => prev + 1);
       setSubmitting(false);
     }
   };
@@ -478,6 +497,19 @@ When contacting them, quote my referral code:
                     />
                   </div>
 
+                  <div>
+                    <TurnstileWidget
+                      appearance="interaction-only"
+                      theme="dark"
+                      action="referral_submit"
+                      compact
+                      resetTrigger={turnstileReset}
+                      onVerify={(tok) => setTurnstileToken(tok)}
+                      onExpire={() => setTurnstileToken('')}
+                      onError={(msg) => setSubmitError(msg || 'Security verification failed. Please retry.')}
+                    />
+                  </div>
+
                   <div className="flex items-center justify-end space-x-2 pt-1">
                     <button
                       type="button"
@@ -488,7 +520,7 @@ When contacting them, quote my referral code:
                     </button>
                     <button
                       type="submit"
-                      disabled={submitting}
+                      disabled={submitting || !turnstileToken}
                       className="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold shadow-md shadow-emerald-600/30 transition-all flex items-center space-x-1.5"
                     >
                       {submitting ? (
@@ -504,12 +536,11 @@ When contacting them, quote my referral code:
                 </form>
               )}
 
-              {submitSuccess && (
-                <div className="p-3 rounded-xl bg-emerald-950/60 border border-emerald-500/40 text-emerald-300 text-xs flex items-center space-x-2">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span>{submitSuccess}</span>
-                </div>
-              )}
+              <AnimatePresence>
+                {submitSuccess && (
+                  <SolarSuccessBadge message={submitSuccess} />
+                )}
+              </AnimatePresence>
 
               {/* SUBMITTED REFERRALS STATUS LIST */}
               {referrals.length > 0 && (

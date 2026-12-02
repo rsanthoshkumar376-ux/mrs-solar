@@ -1,26 +1,37 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import { 
   Sun, Gift, ShieldCheck, Zap, Award, CheckCircle2, 
   ArrowRight, MessageCircle, Phone, Calculator, Sparkles,
   Check, Copy, ChevronDown, ChevronUp, Layers, Play,
   FileText, Home, DollarSign, Trees, Leaf, HelpCircle,
   ExternalLink, User, MapPin, IndianRupee, ArrowDown,
-  Lock, Percent, CheckSquare, Clock, AlertCircle, Share2, Camera
+  Lock, Percent, CheckSquare, Clock, AlertCircle, Share2, Camera, Cloud
 } from 'lucide-react';
 import api from '../utils/api.js';
 import { formatCurrency } from '../utils/format.js';
 import { OWNER_PAYMENT_PHONE } from '../utils/whatsapp.js';
-import { translations, getLanguage, setLanguage } from '../utils/translations.js';
+import { translations } from '../utils/translations.js';
+import LanguageSelector from '../components/LanguageSelector.jsx';
+import { useAuth } from '../context/AuthContext.jsx';
 import TnebBillScannerModal from '../components/TnebBillScannerModal.jsx';
 import SolarQuotationModal from '../components/SolarQuotationModal.jsx';
+import SolarCloudDashboard from '../components/SolarCloudDashboard.jsx';
+import TurnstileWidget from '../components/TurnstileWidget.jsx';
+import ErrorBoundary from '../components/ErrorBoundary.jsx';
+import { AnimatePresence } from 'framer-motion';
+import { SolarSuccessBadge } from '../components/MotionPrimitives.jsx';
+import { trackEvent, useFeatureFlag } from '../utils/posthog.js';
 
 export default function ReferralPortal() {
   const navigate = useNavigate();
   const location = useLocation();
+  const { user } = useAuth();
+  const { t: i18t, i18n } = useTranslation();
 
-  // Language state (en / ta)
-  const [lang, setLang] = useState(() => getLanguage() || 'en');
+  // Reactive language state (en / ta) synced with i18next
+  const lang = (i18n.resolvedLanguage || i18n.language || 'en').toLowerCase().startsWith('ta') ? 'ta' : 'en';
   const isTa = lang === 'ta';
 
   // Referral code extraction from URL query parameter
@@ -48,6 +59,8 @@ export default function ReferralPortal() {
   const [submittingLead, setSubmittingLead] = useState(false);
   const [leadSuccess, setLeadSuccess] = useState(false);
   const [leadError, setLeadError] = useState('');
+  const [leadTurnstileToken, setLeadTurnstileToken] = useState('');
+  const [leadTurnstileReset, setLeadTurnstileReset] = useState(0);
 
   // AI OCR Bill Scanner & 1-Click Quotation Modal State
   const [showScannerModal, setShowScannerModal] = useState(false);
@@ -73,11 +86,10 @@ export default function ReferralPortal() {
     scrollToSection('calculator');
   };
 
-  // Switch language helper
+  // Switch language helper via react-i18next
   const handleToggleLanguage = () => {
     const next = lang === 'en' ? 'ta' : 'en';
-    setLanguage(next);
-    setLang(next);
+    i18n.changeLanguage(next);
   };
 
   // Smooth scroll to an element by ID
@@ -87,6 +99,20 @@ export default function ReferralPortal() {
       el.scrollIntoView({ behavior: 'smooth' });
     }
   };
+
+  // Support deep link /referral#solar-cloud or /referral?section=solar-cloud
+  useEffect(() => {
+    trackEvent('referral_portal_visited', {
+      portal_section: 'referral_portal',
+      has_referral_code: Boolean(referralCode)
+    });
+    const params = new URLSearchParams(location.search);
+    if (location.hash === '#solar-cloud' || params.get('section') === 'solar-cloud' || params.get('tab') === 'solar-cloud') {
+      setTimeout(() => scrollToSection('solar-cloud'), 250);
+    }
+  }, [location.hash, location.search]);
+
+  const billScannerEnabled = useFeatureFlag('tneb-ai-bill-scanner', true);
 
   // Copy referral landing page link
   const handleCopyLandingLink = () => {
@@ -155,25 +181,41 @@ export default function ReferralPortal() {
       setLeadError(isTa ? 'தயவுசெய்து உங்கள் பெயர் மற்றும் வாட்ஸ்அப் எண்ணை உள்ளிடவும்.' : 'Please enter your Full Name and Mobile Number.');
       return;
     }
+    if (!leadTurnstileToken) {
+      setLeadError(isTa ? 'தயவுசெய்து பாதுகாப்பு சரிபார்ப்பை முடிக்கவும்.' : 'Please complete the security verification check before booking.');
+      return;
+    }
 
     setSubmittingLead(true);
     setLeadError('');
 
     try {
-      await api.post('/leads', {
-        fullName: fullName.trim(),
-        mobileNumber: mobileNumber.trim(),
-        district,
-        roofType,
-        monthlyEbBill,
-        systemCapacity: activeKw,
-        estimatedSubsidy: centralSubsidy,
-        loanTenureMonths,
-        referralCode: referralCode || 'DIRECT_PORTAL',
-        notes: customNotes || `Referred Lead from Referral Portal (${referralCode || 'Direct'})`
-      });
+      await api.post(
+        '/leads',
+        {
+          fullName: fullName.trim(),
+          mobileNumber: mobileNumber.trim(),
+          district,
+          roofType,
+          monthlyEbBill,
+          systemCapacity: activeKw,
+          estimatedSubsidy: centralSubsidy,
+          loanTenureMonths,
+          referralCode: referralCode || 'DIRECT_PORTAL',
+          notes: customNotes || `Referred Lead from Referral Portal (${referralCode || 'Direct'})`,
+          turnstileToken: leadTurnstileToken
+        },
+        { headers: { 'x-turnstile-token': leadTurnstileToken } }
+      );
 
       setLeadSuccess(true);
+      trackEvent('user_journey_step', {
+        portal_section: 'referral_portal',
+        journey: 'referral_acquisition',
+        step: 'lead_submitted',
+        capacity_kw: Number(activeKw) || 3,
+        has_referral_code: Boolean(referralCode)
+      });
       setTimeout(() => {
         setLeadSuccess(false);
         setFullName('');
@@ -182,8 +224,10 @@ export default function ReferralPortal() {
       }, 5000);
     } catch (err) {
       console.error('Lead error:', err);
-      setLeadError(err.response?.data?.message || 'Failed to submit inquiry. Please try again.');
+      setLeadError(err.response?.data?.error || err.response?.data?.message || 'Failed to submit inquiry. Please try again.');
     } finally {
+      setLeadTurnstileToken('');
+      setLeadTurnstileReset((prev) => prev + 1);
       setSubmittingLead(false);
     }
   };
@@ -330,13 +374,7 @@ Please help me schedule a Free Rooftop Site Survey and Loan Consultation.`;
               </div>
             ) : null}
 
-            <button
-              type="button"
-              onClick={handleToggleLanguage}
-              className="text-[11px] font-bold text-teal-200 hover:text-white underline transition-colors"
-            >
-              {isTa ? 'English Version' : 'தமிழ் பதிப்பு'}
-            </button>
+            <LanguageSelector variant="glass" />
           </div>
         </div>
       </div>
@@ -366,7 +404,15 @@ Please help me schedule a Free Rooftop Site Survey and Loan Consultation.`;
           </div>
 
           {/* Quick Nav Anchors (Desktop) */}
-          <nav className="hidden lg:flex items-center space-x-6 text-xs font-bold text-slate-300">
+          <nav className="hidden lg:flex items-center space-x-5 text-xs font-bold text-slate-300">
+            <button
+              type="button"
+              onClick={() => scrollToSection('solar-cloud')}
+              className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-orange-500/20 to-amber-400/20 border border-amber-400/50 text-amber-300 hover:bg-amber-400 hover:text-slate-950 transition-all flex items-center space-x-1.5 font-black shadow-sm"
+            >
+              <Cloud className="w-3.5 h-3.5 text-yellow-300" />
+              <span>{isTa ? 'சோலார் கிளவுட்' : 'Solar Cloud'}</span>
+            </button>
             <button onClick={() => scrollToSection('requirements')} className="hover:text-teal-400 transition-colors">
               {isTa ? 'தேவையானவை (Checklist)' : 'What You Need'}
             </button>
@@ -387,15 +433,24 @@ Please help me schedule a Free Rooftop Site Survey and Loan Consultation.`;
             </button>
           </nav>
 
-          {/* Action Buttons: Customer Login & Book Survey */}
+          {/* Action Buttons: Solar Cloud Mobile Jump, Customer Login & Book Survey */}
           <div className="flex items-center space-x-2 sm:space-x-3">
+            <button
+              type="button"
+              onClick={() => scrollToSection('solar-cloud')}
+              className="lg:hidden px-2.5 py-2 rounded-xl bg-amber-400/15 border border-amber-400/50 text-amber-300 text-xs font-black flex items-center space-x-1"
+            >
+              <Cloud className="w-3.5 h-3.5" />
+              <span>Solar Cloud</span>
+            </button>
+
             <button
               type="button"
               onClick={() => navigate('/login')}
               className="px-3 sm:px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold border border-slate-700 transition-all flex items-center space-x-1.5"
             >
               <User className="w-3.5 h-3.5 text-teal-400" />
-              <span>{isTa ? 'உள்நுழைவு' : 'Login'}</span>
+              <span>{user ? (isTa ? 'டாஷ்போர்டு' : 'Portal') : (isTa ? 'உள்நுழைவு' : 'Login')}</span>
             </button>
 
             <button
@@ -404,7 +459,8 @@ Please help me schedule a Free Rooftop Site Survey and Loan Consultation.`;
               className="px-4 py-2 bg-gradient-to-r from-teal-500 to-emerald-500 hover:from-teal-400 hover:to-emerald-400 text-white text-xs font-black rounded-xl shadow-lg shadow-teal-500/25 transition-all flex items-center space-x-1.5 active:scale-95"
             >
               <Sparkles className="w-3.5 h-3.5 text-yellow-300" />
-              <span>{isTa ? 'இலவச ஆய்வு பதிவு' : 'Book Free Survey'}</span>
+              <span className="hidden sm:inline">{isTa ? 'இலவச ஆய்வு பதிவு' : 'Book Free Survey'}</span>
+              <span className="sm:hidden">{isTa ? 'ஆய்வு' : 'Survey'}</span>
             </button>
           </div>
 
@@ -502,6 +558,15 @@ Please help me schedule a Free Rooftop Site Survey and Loan Consultation.`;
             >
               <CheckSquare className="w-4 h-4 text-teal-400" />
               <span>{isTa ? 'தேவையான ஆவணங்கள் (Checklist)' : 'What You Need to Apply'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => scrollToSection('solar-cloud')}
+              className="px-6 py-3.5 rounded-2xl bg-gradient-to-r from-orange-500 to-amber-400 hover:from-orange-400 hover:to-yellow-300 text-slate-950 font-black text-sm shadow-xl shadow-orange-500/25 flex items-center space-x-2 transition-all hover:scale-105 active:scale-95"
+            >
+              <Cloud className="w-4 h-4 text-slate-950" />
+              <span>{isTa ? 'சோலார் கிளவுட்' : 'Open Solar Cloud'}</span>
             </button>
 
             <button
@@ -616,6 +681,13 @@ Please help me schedule a Free Rooftop Site Survey and Loan Consultation.`;
 
         </div>
       </section>
+
+      {/* ============================================================== */}
+      {/* 3.8. SOLAR CLOUD INTEGRATED MONITORING & AI HUB                */}
+      {/* ============================================================== */}
+      <ErrorBoundary scope="solar-cloud" inline>
+        <SolarCloudDashboard isTa={isTa} referralCode={referralCode} />
+      </ErrorBoundary>
 
       {/* ============================================================== */}
       {/* 4. REAL SOLAR INSTALLATION VIDEO SHOWCASE                      */}
@@ -886,14 +958,22 @@ Please help me schedule a Free Rooftop Site Survey and Loan Consultation.`;
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={() => setShowScannerModal(true)}
-                className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-slate-950 font-black text-xs shadow-md shadow-amber-500/20 flex items-center justify-center space-x-2 transition-all hover:scale-105 active:scale-95 shrink-0"
-              >
-                <Camera className="w-4 h-4" />
-                <span>{isTa ? 'பில்லை ஸ்கேன் செய்' : 'Scan Bill Photo Now'}</span>
-              </button>
+              {billScannerEnabled && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    trackEvent('feature_adopted', {
+                      feature: 'tneb_ocr_scanner',
+                      portal_section: 'referral_portal'
+                    });
+                    setShowScannerModal(true);
+                  }}
+                  className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-slate-950 font-black text-xs shadow-md shadow-amber-500/20 flex items-center justify-center space-x-2 transition-all hover:scale-105 active:scale-95 shrink-0"
+                >
+                  <Camera className="w-4 h-4" />
+                  <span>{isTa ? 'பில்லை ஸ்கேன் செய்' : 'Scan Bill Photo Now'}</span>
+                </button>
+              )}
             </div>
 
             {/* INPUT CONTROLS */}
@@ -942,6 +1022,10 @@ Please help me schedule a Free Rooftop Site Survey and Loan Consultation.`;
                       onClick={() => {
                         setSelectedKw(kw);
                         setCalcMode('kw');
+                        trackEvent('referral_calculator_used', {
+                          portal_section: 'referral_portal',
+                          selected_kw: kw
+                        });
                       }}
                       className={`py-2 px-1 text-xs font-black rounded-xl border transition-all ${
                         activeKw === kw
@@ -1316,18 +1400,18 @@ Please help me schedule a Free Rooftop Site Survey and Loan Consultation.`;
 
           <div className="p-6 sm:p-8 rounded-3xl bg-slate-900 border border-slate-800 shadow-2xl">
             
+            <AnimatePresence mode="wait">
             {leadSuccess ? (
-              <div className="p-6 rounded-2xl bg-emerald-950/80 border border-emerald-500 text-center space-y-3 animate-fade-in">
-                <CheckCircle2 className="w-10 h-10 text-emerald-400 mx-auto" />
-                <h3 className="font-bold text-lg text-white">
-                  {isTa ? 'நன்றி! உங்கள் விண்ணப்பம் பதிவு செய்யப்பட்டது!' : 'Inquiry Submitted Successfully!'}
-                </h3>
-                <p className="text-xs text-slate-300 max-w-md mx-auto">
-                  {isTa 
+              <SolarSuccessBadge
+                key="lead-success"
+                message={isTa ? 'நன்றி! உங்கள் விண்ணப்பம் பதிவு செய்யப்பட்டது!' : 'Inquiry Submitted Successfully!'}
+                submessage={
+                  isTa
                     ? 'எங்கள் சோலார் பொறியாளர் விரைவில் உங்களை தொடர்பு கொண்டு ஆய்வு தேதியை உறுதி செய்வார்.'
-                    : 'Our technical team has received your details and will call you shortly to confirm your rooftop feasibility survey.'}
-                </p>
-              </div>
+                    : 'Our technical team has received your details and will call you shortly to confirm your rooftop feasibility survey.'
+                }
+                className="justify-center p-5"
+              />
             ) : (
               <form onSubmit={handleSubmitLead} className="space-y-4 text-xs">
                 
@@ -1446,10 +1530,22 @@ Please help me schedule a Free Rooftop Site Survey and Loan Consultation.`;
                   />
                 </div>
 
+                <div className="pt-1">
+                  <TurnstileWidget
+                    appearance="always"
+                    theme="dark"
+                    action="referral_lead"
+                    resetTrigger={leadTurnstileReset}
+                    onVerify={(tok) => setLeadTurnstileToken(tok)}
+                    onExpire={() => setLeadTurnstileToken('')}
+                    onError={(msg) => setLeadError(msg || 'Security verification failed. Please retry.')}
+                  />
+                </div>
+
                 <div className="pt-2 flex flex-col sm:flex-row items-center justify-between gap-3">
                   <button
                     type="submit"
-                    disabled={submittingLead}
+                    disabled={submittingLead || !leadTurnstileToken}
                     className="w-full sm:w-auto px-6 py-3 bg-gradient-to-r from-teal-500 to-emerald-500 hover:from-teal-400 hover:to-emerald-400 text-white font-black text-xs rounded-xl shadow-lg shadow-teal-500/25 flex items-center justify-center space-x-2 transition-all disabled:opacity-50"
                   >
                     <Sparkles className="w-4 h-4 text-yellow-300" />
@@ -1468,6 +1564,7 @@ Please help me schedule a Free Rooftop Site Survey and Loan Consultation.`;
 
               </form>
             )}
+            </AnimatePresence>
 
           </div>
 
@@ -1541,6 +1638,7 @@ Please help me schedule a Free Rooftop Site Survey and Loan Consultation.`;
           <div className="space-y-2">
             <h4 className="font-bold text-white text-xs uppercase tracking-wider">Quick Navigation</h4>
             <ul className="space-y-1.5 text-xs">
+              <li><button onClick={() => scrollToSection('solar-cloud')} className="hover:text-amber-400 text-amber-300 font-bold">Solar Cloud Monitoring</button></li>
               <li><button onClick={() => navigate('/login')} className="hover:text-teal-400">Customer Portal Login</button></li>
               <li><button onClick={() => navigate('/login')} className="hover:text-teal-400">Owner & Admin Login</button></li>
               <li><button onClick={() => scrollToSection('requirements')} className="hover:text-teal-400">Requirements Checklist</button></li>

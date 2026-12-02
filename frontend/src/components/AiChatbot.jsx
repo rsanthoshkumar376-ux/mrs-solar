@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { useTranslation } from 'react-i18next';
 import api from '../utils/api.js';
 import { useAuth } from '../context/AuthContext.jsx';
 import { 
@@ -13,6 +14,8 @@ import SolarCalculatorModal from './SolarCalculatorModal.jsx';
 import { getSocket, joinTicketRoom, leaveTicketRoom } from '../utils/socket.js';
 
 export default function AiChatbot() {
+  const { t: i18t, i18n } = useTranslation();
+  const chatLang = (i18n.resolvedLanguage || i18n.language || 'en').toLowerCase().startsWith('ta') ? 'ta' : 'en';
   const { user } = useAuth();
   const [isOpen, setIsOpen] = useState(false);
   const [chatMode, setChatMode] = useState('ai'); // 'ai' | 'live_manager'
@@ -21,7 +24,6 @@ export default function AiChatbot() {
   const [loading, setLoading] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [speakingIdx, setSpeakingIdx] = useState(null);
-  const [chatLang, setChatLang] = useState(() => getLanguage() || 'en');
   const [showCalculator, setShowCalculator] = useState(false);
   const [copiedId, setCopiedId] = useState(null);
   const [attachedImage, setAttachedImage] = useState(null);
@@ -580,15 +582,17 @@ export default function AiChatbot() {
       {!isOpen && (
         <button
           type="button"
+          data-testid="ai-chatbot-fab"
+          aria-label={chatLang === 'ta' ? 'சோலார் AI & நேரடி உதவி' : 'Ask MRS SOLAR AI Copilot'}
           onClick={() => setIsOpen(true)}
-          className="fixed bottom-20 lg:bottom-6 right-5 z-40 p-3 sm:px-4 sm:py-3 rounded-full bg-gradient-to-r from-teal-600 via-emerald-600 to-teal-700 text-white shadow-2xl shadow-teal-500/30 hover:scale-105 active:scale-95 transition-all flex items-center space-x-2.5 border border-white/20 group"
-          title="Ask MRS SOLAR AI Copilot"
+          className="fixed bottom-20 lg:bottom-5 right-3 sm:right-5 z-40 p-2.5 xl:px-4 xl:py-2.5 rounded-full bg-gradient-to-r from-teal-600 via-emerald-600 to-teal-700 text-white shadow-2xl shadow-teal-500/30 hover:scale-105 active:scale-95 transition-all flex items-center space-x-2 border border-white/20 group"
+          title={chatLang === 'ta' ? 'சோலார் AI & நேரடி உதவி' : 'Ask MRS SOLAR AI Copilot'}
         >
           <div className="relative">
             <Sparkles className="w-5 h-5 text-yellow-300 animate-pulse" />
             <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-yellow-400 rounded-full animate-ping"></span>
           </div>
-          <span className="text-xs sm:text-sm font-black hidden sm:inline tracking-wide">
+          <span className="text-xs font-black hidden xl:inline tracking-wide whitespace-nowrap">
             {chatLang === 'ta' ? 'சோலார் AI & நேரடி உதவி' : 'AI Solar & Human Help'}
           </span>
           {unreadManagerCount > 0 && (
@@ -652,10 +656,11 @@ export default function AiChatbot() {
                 </button>
               )}
 
-              {/* Language Switcher */}
+              {/* Language Switcher synced globally via i18next */}
               <button
                 type="button"
-                onClick={() => setChatLang(prev => prev === 'en' ? 'ta' : 'en')}
+                data-testid="ai-lang-toggle"
+                onClick={() => i18n.changeLanguage(chatLang === 'en' ? 'ta' : 'en')}
                 className="px-2 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-xs font-black transition-colors border border-white/20"
                 title="Toggle Tamil / English"
               >
@@ -1018,7 +1023,7 @@ export default function AiChatbot() {
                   type="button"
                   onClick={() => chatFileInputRef.current?.click()}
                   className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-all"
-                  title="Attach solar panel, inverter, or EB bill photo"
+                  title={i18t('ai.attachPhotoTitle')}
                 >
                   <Camera className="w-4 h-4 text-teal-500" />
                 </button>
@@ -1031,7 +1036,7 @@ export default function AiChatbot() {
                       ? 'bg-red-500 text-white animate-pulse shadow-md shadow-red-500/30'
                       : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300'
                   }`}
-                  title={isListening ? 'Stop Listening' : 'Voice Input (Mic)'}
+                  title={isListening ? i18t('ai.voiceStopTitle') : i18t('ai.voiceStartTitle')}
                 >
                   {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
                 </button>
@@ -1040,7 +1045,7 @@ export default function AiChatbot() {
                   type="text"
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
-                  placeholder={chatLang === 'ta' ? 'கேள்வி அல்லது "Connect to Manager" தட்டச்சு செய்யவும்...' : 'Ask question or "Connect to Manager"...'}
+                  placeholder={i18t('ai.inputPlaceholder')}
                   className="flex-1 bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-white px-3.5 py-2.5 rounded-xl text-xs outline-none focus:ring-2 focus:ring-teal-500 transition-all placeholder:text-slate-400"
                 />
 
@@ -1066,7 +1071,7 @@ export default function AiChatbot() {
                 <div>
                   <div className="flex items-center space-x-2">
                     <span className="font-mono font-black text-xs text-slate-900 dark:text-white bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-lg border border-slate-300 dark:border-slate-700">
-                      {activeTicket?.ticketId || 'Connecting...'}
+                      {activeTicket?.ticketId || i18t('ai.connectingLabel')}
                     </span>
                     <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                       activeTicket?.status === 'in_progress'
@@ -1078,16 +1083,16 @@ export default function AiChatbot() {
                         : 'bg-orange-100 dark:bg-orange-950/60 text-orange-700 dark:text-orange-300 border border-orange-300'
                     }`}>
                       {activeTicket?.status === 'in_progress'
-                        ? (chatLang === 'ta' ? 'மேலாளர் பதிலளிக்கிறார்' : 'Manager Connected')
+                        ? i18t('ai.statusManagerConnected')
                         : activeTicket?.status === 'resolved'
-                        ? (chatLang === 'ta' ? 'தீர்வு காணப்பட்டது' : 'Issue Resolved')
+                        ? i18t('ai.statusIssueResolved')
                         : activeTicket?.status === 'waiting_customer'
-                        ? (chatLang === 'ta' ? 'உங்கள் பதிலுக்கு காத்திருக்கிறது' : 'Waiting for You')
-                        : (chatLang === 'ta' ? 'வரிசையில் உள்ளது' : 'Pending Manager')}
+                        ? i18t('ai.statusWaitingYou')
+                        : i18t('ai.statusPendingManager')}
                     </span>
                   </div>
                   <p className="text-[10px] text-slate-500 mt-1">
-                    Manager: <strong className="text-teal-600 dark:text-teal-400">{activeTicket?.assignedManagerName || 'Support Queue'}</strong>
+                    {i18t('ai.managerLabel')}: <strong className="text-teal-600 dark:text-teal-400">{activeTicket?.assignedManagerName || i18t('ai.managerQueue')}</strong>
                   </p>
                 </div>
 
@@ -1096,7 +1101,7 @@ export default function AiChatbot() {
                     type="button"
                     onClick={() => loadTicketMessages(activeTicket?._id)}
                     className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-teal-600 transition-colors"
-                    title="Refresh messages"
+                    title={i18t('ai.refreshMessagesTitle')}
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
                   </button>
@@ -1105,7 +1110,7 @@ export default function AiChatbot() {
                     onClick={() => setShowAiTranscript(!showAiTranscript)}
                     className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] font-bold flex items-center space-x-1 hover:bg-slate-200 transition-colors"
                   >
-                    <span>{showAiTranscript ? 'Hide AI History' : 'View AI History'}</span>
+                    <span>{showAiTranscript ? i18t('ai.hideAiHistory') : i18t('ai.viewAiHistory')}</span>
                     {showAiTranscript ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
                   </button>
                 </div>
@@ -1116,12 +1121,12 @@ export default function AiChatbot() {
                 <div className="p-3 bg-amber-50/70 dark:bg-amber-950/20 border-b border-amber-200 dark:border-amber-900 max-h-40 overflow-y-auto text-[11px] space-y-2">
                   <p className="font-bold text-amber-800 dark:text-amber-400 flex items-center space-x-1">
                     <Sparkles className="w-3.5 h-3.5" />
-                    <span>Previous AI Chat Transcript (Shared with Manager):</span>
+                    <span>{i18t('ai.prevTranscriptTitle')}</span>
                   </p>
                   {(activeTicket?.aiConversationTranscript || messages).map((m, i) => (
                     <div key={i} className="text-slate-700 dark:text-slate-300">
                       <strong className={m.role === 'user' ? 'text-teal-600 dark:text-teal-400' : 'text-slate-600 dark:text-slate-400'}>
-                        {m.role === 'user' ? 'You' : 'AI'}:
+                        {m.role === 'user' ? i18t('ai.youLabel') : i18t('ai.aiLabel')}:
                       </strong>{' '}
                       <span>{m.text}</span>
                     </div>
@@ -1134,13 +1139,11 @@ export default function AiChatbot() {
                 {/* Initial Support Forward Announcement */}
                 <div className="p-3 rounded-2xl bg-teal-50 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 text-teal-800 dark:text-teal-200 text-center">
                   <p className="font-bold">
-                    {chatLang === 'ta'
-                      ? 'உங்கள் கோரிக்கை மேலாளர் உதவி மையத்திற்கு அனுப்பப்பட்டது.'
-                      : 'Your request is connected with MRS SOLAR Customer Live Support.'}
+                    {i18t('support.liveConnectedMsg')}
                   </p>
                   <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
-                    Ticket ID: <span className="font-mono font-bold text-teal-700 dark:text-teal-300">{activeTicket?.ticketId}</span> • 
-                    AI Issue Summary: "{activeTicket?.issueSummary || 'Technical & Service Consultation'}"
+                    {i18t('support.ticketIdLabel')} <span className="font-mono font-bold text-teal-700 dark:text-teal-300">{activeTicket?.ticketId}</span> • 
+                    {i18t('support.aiSummaryLabel')} "{activeTicket?.issueSummary || 'Technical & Service Consultation'}"
                   </p>
                 </div>
 
@@ -1170,11 +1173,11 @@ export default function AiChatbot() {
                       >
                         <div className="flex items-center space-x-1.5 mb-1 text-[10px] font-bold opacity-80">
                           {isCustomer ? (
-                            <span>You</span>
+                            <span>{i18t('ai.youLabel')}</span>
                           ) : (
                             <span className="flex items-center space-x-1 text-teal-600 dark:text-teal-300">
                               <Headphones className="w-3 h-3" />
-                              <span>{msg.senderName || 'Manager'}</span>
+                              <span>{msg.senderName || i18t('ai.managerLabel')}</span>
                             </span>
                           )}
                         </div>
@@ -1245,13 +1248,13 @@ export default function AiChatbot() {
                           onClick={handleSubmitFeedback}
                           className="w-full py-2 px-4 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white font-black text-xs shadow-md shadow-amber-500/20 active:scale-95 transition-all"
                         >
-                          {submittingFeedback ? 'Submitting...' : 'Submit Rating & Feedback'}
+                          {submittingFeedback ? i18t('common.submitting') : i18t('support.submitFeedbackBtn')}
                         </button>
                       </div>
                     ) : (
                       <div className="p-3 bg-emerald-50 dark:bg-emerald-950/40 rounded-2xl border border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 font-bold text-xs flex items-center justify-center space-x-1.5">
                         <CheckCircle className="w-4 h-4 text-emerald-500" />
-                        <span>Thank you for your rating of {starRating} Stars!</span>
+                        <span>{i18t('support.feedbackSaved')} ({starRating}★)</span>
                       </div>
                     )}
 
@@ -1290,7 +1293,7 @@ export default function AiChatbot() {
                   type="text"
                   value={managerInput}
                   onChange={(e) => setManagerInput(e.target.value)}
-                  placeholder={chatLang === 'ta' ? 'மேலாளருக்கு செய்தி அனுப்பவும்...' : 'Type message to manager...'}
+                  placeholder={i18t('ai.liveManagerPlaceholder')}
                   disabled={activeTicket?.status === 'closed'}
                   className="flex-1 bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-white px-3.5 py-2.5 rounded-xl text-xs outline-none focus:ring-2 focus:ring-teal-500 transition-all placeholder:text-slate-400 disabled:opacity-50"
                 />

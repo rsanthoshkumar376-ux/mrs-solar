@@ -6,6 +6,9 @@ import {
 import api from '../utils/api.js';
 import { formatCurrency } from '../utils/format.js';
 import { getLanguage } from '../utils/translations.js';
+import TurnstileWidget from './TurnstileWidget.jsx';
+import { AnimatePresence } from 'framer-motion';
+import { SolarModalShell, SolarSuccessBadge } from './MotionPrimitives.jsx';
 
 export default function SolarCalculatorModal({ isOpen, onClose }) {
   const lang = getLanguage();
@@ -23,8 +26,8 @@ export default function SolarCalculatorModal({ isOpen, onClose }) {
   const [submitting, setSubmitting] = useState(false);
   const [submittedSuccess, setSubmittedSuccess] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-
-  if (!isOpen) return null;
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileReset, setTurnstileReset] = useState(0);
 
   // Solar Calculations based on Monthly EB Bill
   // Average EB tariff slab in TN ~ ₹6.50/unit
@@ -60,21 +63,30 @@ export default function SolarCalculatorModal({ isOpen, onClose }) {
       setErrorMsg(isTa ? 'தயவுசெய்து உங்கள் பெயர் மற்றும் அலைபேசி எண்ணை உள்ளிடவும்.' : 'Please enter your Name and Mobile Number.');
       return;
     }
+    if (!turnstileToken) {
+      setErrorMsg(isTa ? 'தயவுசெய்து பாதுகாப்பு சரிபார்ப்பை முடிக்கவும்.' : 'Please complete the Cloudflare security check before submitting.');
+      return;
+    }
 
     setSubmitting(true);
     setErrorMsg('');
 
     try {
-      await api.post('/leads', {
-        fullName: fullName.trim(),
-        mobileNumber: mobileNumber.trim(),
-        district,
-        roofType,
-        monthlyEbBill,
-        systemCapacity: recommendedKw,
-        estimatedSubsidy: centralSubsidy,
-        loanTenureMonths
-      });
+      await api.post(
+        '/leads',
+        {
+          fullName: fullName.trim(),
+          mobileNumber: mobileNumber.trim(),
+          district,
+          roofType,
+          monthlyEbBill,
+          systemCapacity: recommendedKw,
+          estimatedSubsidy: centralSubsidy,
+          loanTenureMonths,
+          turnstileToken
+        },
+        { headers: { 'x-turnstile-token': turnstileToken } }
+      );
 
       setSubmittedSuccess(true);
       setTimeout(() => {
@@ -83,15 +95,21 @@ export default function SolarCalculatorModal({ isOpen, onClose }) {
       }, 3500);
     } catch (err) {
       console.error('Lead error:', err);
-      setErrorMsg(err.response?.data?.message || 'Failed to submit inquiry. Please try again.');
+      setErrorMsg(err.response?.data?.error || err.response?.data?.message || 'Failed to submit inquiry. Please try again.');
     } finally {
+      setTurnstileToken('');
+      setTurnstileReset((prev) => prev + 1);
       setSubmitting(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-md overflow-y-auto animate-fade-in">
-      <div className="relative w-full max-w-2xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700/60 rounded-3xl shadow-2xl overflow-hidden my-6">
+    <SolarModalShell
+      isOpen={Boolean(isOpen)}
+      onClose={onClose}
+      backdropClassName="bg-[#0B132B]/80 backdrop-blur-md"
+      panelClassName="relative w-full max-w-2xl bg-white dark:bg-[#0B132B] border border-[#FFB703]/60 rounded-3xl shadow-2xl overflow-hidden my-6"
+    >
         
         {/* HEADER */}
         <div className="flex items-center justify-between p-5 sm:p-6 border-b border-slate-200 dark:border-slate-800 bg-gradient-to-r from-amber-500/10 via-orange-500/10 to-teal-500/10">
@@ -278,13 +296,16 @@ export default function SolarCalculatorModal({ isOpen, onClose }) {
               </h4>
             </div>
 
+            <AnimatePresence mode="wait">
             {submittedSuccess ? (
-              <div className="p-4 rounded-xl bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200 text-center flex items-center justify-center space-x-2 font-bold text-xs">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                <span>
-                  {isTa ? 'நன்றி! எங்கள் சோலார் பொறியாளர் விரைவில் உங்களை தொடர்பு கொள்வார்.' : 'Thank you! Our solar engineer will contact you shortly to confirm your survey.'}
-                </span>
-              </div>
+              <SolarSuccessBadge
+                key="calc-success"
+                message={
+                  isTa
+                    ? 'நன்றி! எங்கள் சோலார் பொறியாளர் விரைவில் உங்களை தொடர்பு கொள்வார்.'
+                    : 'Thank you! Our solar engineer will contact you shortly to confirm your survey.'
+                }
+              />
             ) : (
               <form onSubmit={handleSubmitLead} className="space-y-3">
                 {errorMsg && (
@@ -363,9 +384,20 @@ export default function SolarCalculatorModal({ isOpen, onClose }) {
                   </div>
                 </div>
 
+                <div className="pt-1">
+                  <TurnstileWidget
+                    appearance="always"
+                    action="solar_calculator_lead"
+                    resetTrigger={turnstileReset}
+                    onVerify={(tok) => setTurnstileToken(tok)}
+                    onExpire={() => setTurnstileToken('')}
+                    onError={(msg) => setErrorMsg(msg || 'Security verification failed. Please retry.')}
+                  />
+                </div>
+
                 <button
                   type="submit"
-                  disabled={submitting}
+                  disabled={submitting || !turnstileToken}
                   className="w-full py-2.5 mt-2 bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-700 hover:to-emerald-700 text-white font-bold text-xs rounded-xl shadow-lg shadow-teal-600/25 flex items-center justify-center space-x-2 transition-all active:scale-[0.99] disabled:opacity-50"
                 >
                   <Send className="w-3.5 h-3.5" />
@@ -377,11 +409,10 @@ export default function SolarCalculatorModal({ isOpen, onClose }) {
                 </button>
               </form>
             )}
+            </AnimatePresence>
           </div>
 
         </div>
-
-      </div>
-    </div>
+    </SolarModalShell>
   );
 }

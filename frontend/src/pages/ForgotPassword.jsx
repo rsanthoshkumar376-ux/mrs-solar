@@ -1,6 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { useSearchParams, useNavigate, Link } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import api from '../utils/api.js';
+import TurnstileWidget from '../components/TurnstileWidget.jsx';
+import LanguageSelector from '../components/LanguageSelector.jsx';
 import { translations, getLanguage } from '../utils/translations.js';
 import {
   Sun, KeyRound, Mail, ArrowRight, CheckCircle2,
@@ -12,14 +15,8 @@ export default function ForgotPassword() {
   const navigate = useNavigate();
   const token = searchParams.get('token') || '';
 
-  const [lang, setLang] = useState(getLanguage);
-  useEffect(() => {
-    const handleLangChange = () => setLang(getLanguage());
-    window.addEventListener('language-change', handleLangChange);
-    return () => window.removeEventListener('language-change', handleLangChange);
-  }, []);
-
-  const isTa = lang === 'ta';
+  const { t: i18t, i18n } = useTranslation();
+  const isTa = (i18n.resolvedLanguage || i18n.language || 'en').toLowerCase().startsWith('ta');
 
   // Request Mode state (no token)
   const [emailOrUsername, setEmailOrUsername] = useState('');
@@ -39,6 +36,8 @@ export default function ForgotPassword() {
   const [resetting, setResetting] = useState(false);
   const [resetSuccess, setResetSuccess] = useState(false);
   const [resetError, setResetError] = useState('');
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileReset, setTurnstileReset] = useState(0);
 
   // Verify token if present
   useEffect(() => {
@@ -65,17 +64,28 @@ export default function ForgotPassword() {
   const handleRequestSubmit = async (e) => {
     e.preventDefault();
     if (!emailOrUsername.trim()) return;
+    if (!turnstileToken) {
+      setRequestError(i18t('validation.turnstileRequiredSecurity'));
+      return;
+    }
 
     setRequestLoading(true);
     setRequestError('');
     try {
-      await api.post('/auth/forgot-password', {
-        emailOrUsername: emailOrUsername.trim()
-      });
+      await api.post(
+        '/auth/forgot-password',
+        {
+          emailOrUsername: emailOrUsername.trim(),
+          turnstileToken
+        },
+        { headers: { 'x-turnstile-token': turnstileToken } }
+      );
       setRequestSent(true);
     } catch (err) {
-      setRequestError(err.response?.data?.message || 'Failed to process request');
+      setRequestError(err.response?.data?.error || err.response?.data?.message || 'Failed to process request');
     } finally {
+      setTurnstileToken('');
+      setTurnstileReset((prev) => prev + 1);
       setRequestLoading(false);
     }
   };
@@ -85,32 +95,47 @@ export default function ForgotPassword() {
     setResetError('');
 
     if (newPassword.length < 8) {
-      setResetError(isTa ? 'கடவுச்சொல் குறைந்தது 8 எழுத்துகள் இருக்க வேண்டும்' : 'Password must be at least 8 characters long');
+      setResetError(i18t('validation.passwordMinLength8'));
       return;
     }
 
     if (newPassword !== confirmPassword) {
-      setResetError(isTa ? 'இரு கடவுச்சொற்களும் பொருந்தவில்லை' : 'Passwords do not match');
+      setResetError(i18t('validation.passwordsDoNotMatch'));
+      return;
+    }
+
+    if (!turnstileToken) {
+      setResetError(i18t('validation.turnstileRequiredSecurity'));
       return;
     }
 
     setResetting(true);
     try {
-      await api.post('/auth/reset-password', {
-        token,
-        newPassword
-      });
+      await api.post(
+        '/auth/reset-password',
+        {
+          token,
+          newPassword,
+          turnstileToken
+        },
+        { headers: { 'x-turnstile-token': turnstileToken } }
+      );
       setResetSuccess(true);
       setTimeout(() => navigate('/login'), 2500);
     } catch (err) {
-      setResetError(err.response?.data?.message || 'Failed to reset password');
+      setResetError(err.response?.data?.error || err.response?.data?.message || 'Failed to reset password');
     } finally {
+      setTurnstileToken('');
+      setTurnstileReset((prev) => prev + 1);
       setResetting(false);
     }
   };
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-teal-950 flex flex-col justify-center items-center p-4 text-white relative">
+      <div className="absolute top-4 right-4 z-20">
+        <LanguageSelector variant="glass" />
+      </div>
       <div className="relative z-10 flex flex-col items-center mb-6 text-center">
         <div className="w-12 h-12 bg-gradient-to-tr from-teal-500 to-emerald-400 rounded-2xl flex items-center justify-center shadow-xl mb-2.5">
           <Sun className="w-7 h-7 text-yellow-300" />
@@ -212,9 +237,19 @@ export default function ForgotPassword() {
               />
             </div>
 
+            <TurnstileWidget
+              appearance="always"
+              theme="dark"
+              action="reset_password"
+              resetTrigger={turnstileReset}
+              onVerify={(tok) => setTurnstileToken(tok)}
+              onExpire={() => setTurnstileToken('')}
+              onError={(msg) => setResetError(msg || 'Security verification failed. Please retry.')}
+            />
+
             <button
               type="submit"
-              disabled={resetting || newPassword.length < 8 || newPassword !== confirmPassword}
+              disabled={resetting || newPassword.length < 8 || newPassword !== confirmPassword || !turnstileToken}
               className="w-full py-2.5 rounded-xl bg-gradient-to-r from-teal-500 to-emerald-600 hover:from-teal-600 hover:to-emerald-700 text-white font-bold text-xs shadow-lg flex items-center justify-center space-x-2 disabled:opacity-50"
             >
               {resetting ? <RefreshCw className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
@@ -271,9 +306,19 @@ export default function ForgotPassword() {
                   </div>
                 </div>
 
+                <TurnstileWidget
+                  appearance="always"
+                  theme="dark"
+                  action="forgot_password"
+                  resetTrigger={turnstileReset}
+                  onVerify={(tok) => setTurnstileToken(tok)}
+                  onExpire={() => setTurnstileToken('')}
+                  onError={(msg) => setRequestError(msg || 'Security verification failed. Please retry.')}
+                />
+
                 <button
                   type="submit"
-                  disabled={requestLoading || !emailOrUsername.trim()}
+                  disabled={requestLoading || !emailOrUsername.trim() || !turnstileToken}
                   className="w-full py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-bold text-xs shadow-lg flex items-center justify-center space-x-2 transition-all disabled:opacity-50"
                 >
                   {requestLoading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <ArrowRight className="w-4 h-4" />}

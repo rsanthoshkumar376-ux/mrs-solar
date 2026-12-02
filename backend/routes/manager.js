@@ -3,10 +3,17 @@ import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import { db } from '../database/db.js';
 import { authenticateToken, authorizeRole } from '../middleware/auth.js';
-import { 
-  sendAccountInvitationEmail, 
-  sendPasswordResetEmail 
+import {
+  sendAccountInvitationEmail,
+  sendPasswordResetEmail,
+  retryFailedEmailDelivery
 } from '../utils/email.js';
+import { validateBody } from '../middleware/validate.js';
+import {
+  assignWorkerSchema,
+  managerCustomerCreateSchema,
+  managerWorkerCreateSchema
+} from '../schemas/mrsSolarSchemas.js';
 
 const router = express.Router();
 
@@ -120,7 +127,9 @@ router.get('/stats', async (req, res) => {
  * 2. POST /api/manager/customers
  * Register a new customer directly by Manager with automatic Gmail invitation
  */
-router.post('/customers', async (req, res) => {
+import { verifyTurnstile } from '../middleware/turnstile.js';
+
+router.post('/customers', verifyTurnstile, validateBody(managerCustomerCreateSchema), async (req, res) => {
   try {
     const {
       fullName,
@@ -251,7 +260,9 @@ router.post('/customers', async (req, res) => {
         registrationId: customerId,
         activationToken,
         invitedByName: managerName,
-        invitedByRole: 'Team Manager'
+        invitedByRole: 'Team Manager',
+        systemCapacity,
+        district
       });
 
       invitationSent = emailResult.success !== false;
@@ -521,7 +532,7 @@ router.post('/customers/:id/toggle-status', async (req, res) => {
  * 6. POST /api/manager/customers/:id/assign-worker
  * Assign or reassign customer to a field worker
  */
-router.post('/customers/:id/assign-worker', async (req, res) => {
+router.post('/customers/:id/assign-worker', validateBody(assignWorkerSchema), async (req, res) => {
   try {
     const { id } = req.params;
     const { workerId, notes = '' } = req.body;
@@ -604,7 +615,7 @@ router.post('/customers/:id/assign-worker', async (req, res) => {
  * 7. POST /api/manager/workers
  * Register a new worker directly by Manager with automatic Gmail invitation
  */
-router.post('/workers', async (req, res) => {
+router.post('/workers', verifyTurnstile, validateBody(managerWorkerCreateSchema), async (req, res) => {
   try {
     const {
       fullName,
@@ -715,7 +726,9 @@ router.post('/workers', async (req, res) => {
         registrationId: targetWorkerId,
         activationToken,
         invitedByName: managerName,
-        invitedByRole: 'Manager'
+        invitedByRole: 'Manager',
+        department,
+        designation: jobRole
       });
 
       invitationSent = emailResult.success !== false;
@@ -864,7 +877,9 @@ router.post('/workers/:id/resend-invite', async (req, res) => {
       registrationId: worker.employeeId,
       activationToken,
       invitedByName: req.user?.fullName || 'Team Manager',
-      invitedByRole: 'Manager'
+      invitedByRole: 'Manager',
+      department: worker.department,
+      designation: worker.designation
     });
 
     res.json({
@@ -1021,9 +1036,32 @@ router.get('/email-notifications', async (req, res) => {
   try {
     const notifications = await db.find('email_notifications');
     notifications.sort((a, b) => new Date(b.sentAt || 0) - new Date(a.sentAt || 0));
-    res.json(notifications.slice(0, 100));
+    const sanitized = notifications.slice(0, 100).map(({ replayPayload, ...rest }) => rest);
+    res.json(sanitized);
   } catch (err) {
     res.status(500).json({ message: 'Failed to load email logs' });
+  }
+});
+
+/**
+ * 12b. POST /api/manager/email-notifications/:id/retry
+ * Safely retries a failed email notification without duplicating successful sends.
+ */
+router.post('/email-notifications/:id/retry', async (req, res) => {
+  try {
+    const result = await retryFailedEmailDelivery(req.params.id);
+    if (!result.found) {
+      return res.status(404).json({ success: false, message: result.message });
+    }
+    if (result.duplicateBlocked) {
+      return res.status(409).json({ success: false, message: result.message });
+    }
+    if (!result.success) {
+      return res.status(502).json({ success: false, message: result.error || result.message || 'Retry delivery failed' });
+    }
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Failed to retry email delivery' });
   }
 });
 

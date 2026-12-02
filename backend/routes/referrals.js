@@ -1,6 +1,9 @@
 import express from 'express';
 import { db } from '../database/db.js';
 import { authenticateToken, authorizeRole } from '../middleware/auth.js';
+import { trackBackendAnalytics } from '../utils/posthog.js';
+import { validateBody } from '../middleware/validate.js';
+import { referralRejectSchema, referralSubmitSchema } from '../schemas/mrsSolarSchemas.js';
 
 const router = express.Router();
 
@@ -72,7 +75,9 @@ router.get('/my-referrals', authenticateToken, authorizeRole(['customer']), asyn
  * 2. POST /api/referrals/submit
  * Customer submits a new neighbor/friend referral
  */
-router.post('/submit', authenticateToken, authorizeRole(['customer']), async (req, res) => {
+import { verifyTurnstile } from '../middleware/turnstile.js';
+
+router.post('/submit', authenticateToken, authorizeRole(['customer']), verifyTurnstile, validateBody(referralSubmitSchema), async (req, res) => {
   try {
     const customerId = req.user.customerId;
     const { referredName, referredMobile, systemCapacityKw, district, notes } = req.body;
@@ -143,6 +148,17 @@ router.post('/submit', authenticateToken, authorizeRole(['customer']), async (re
     } catch (nErr) {
       console.warn('Failed to send referral notifications:', nErr.message);
     }
+
+    trackBackendAnalytics({
+      event: 'referral_submitted',
+      user: req.user,
+      req,
+      properties: {
+        portal_section: 'customer',
+        capacity_kw: Number(systemCapacityKw) || 3,
+        tier_number: tierInfo.tier
+      }
+    }).catch(() => {});
 
     res.json({
       success: true,
@@ -244,6 +260,17 @@ router.post('/:id/confirm', authenticateToken, authorizeRole(['manager', 'admin'
       });
     } catch (aErr) {}
 
+    trackBackendAnalytics({
+      event: 'referral_conversion_confirmed',
+      user: req.user,
+      req,
+      properties: {
+        portal_section: req.user.role === 'admin' ? 'owner_admin' : 'manager',
+        tier_number: Number(referral.referralTier) || 1,
+        capacity_kw: Number(referral.systemCapacityKw) || 3
+      }
+    }).catch(() => {});
+
     res.json({
       success: true,
       message: `Referral confirmed! ₹${reward.toLocaleString('en-IN')} has been applied as an EMI deduction for customer ${referral.referrerName}.`
@@ -258,7 +285,7 @@ router.post('/:id/confirm', authenticateToken, authorizeRole(['manager', 'admin'
  * 5. POST /api/referrals/:id/reject
  * Manager or Owner rejects an invalid/cancelled referral
  */
-router.post('/:id/reject', authenticateToken, authorizeRole(['manager', 'admin']), async (req, res) => {
+router.post('/:id/reject', authenticateToken, authorizeRole(['manager', 'admin']), validateBody(referralRejectSchema), async (req, res) => {
   try {
     const referralId = req.params.id;
     const { reason } = req.body;
@@ -277,6 +304,15 @@ router.post('/:id/reject', authenticateToken, authorizeRole(['manager', 'admin']
       rejectedReason: reason || 'Site survey not feasible or customer declined',
       rejectedAt: new Date().toISOString()
     });
+
+    trackBackendAnalytics({
+      event: 'referral_rejected',
+      user: req.user,
+      req,
+      properties: {
+        portal_section: req.user.role === 'admin' ? 'owner_admin' : 'manager'
+      }
+    }).catch(() => {});
 
     res.json({
       success: true,

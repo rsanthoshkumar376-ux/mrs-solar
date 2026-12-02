@@ -1,11 +1,15 @@
 import React, { useState, useEffect } from 'react';
+import { useTranslation } from 'react-i18next';
 import { 
   Package, Boxes, Plus, Minus, AlertTriangle, CheckCircle2, 
   Search, Download, RefreshCw, Filter, ShieldCheck, Sun, Zap, FileSpreadsheet
 } from 'lucide-react';
 import { formatCurrency } from '../utils/format.js';
+import api from '../utils/api.js';
 
-export default function ManagerInventoryTracker({ isTa = false }) {
+export default function ManagerInventoryTracker({ isTa: isTaProp }) {
+  const { t, i18n } = useTranslation();
+  const isTa = typeof isTaProp === 'boolean' ? isTaProp : (i18n.resolvedLanguage || i18n.language || 'en').toLowerCase().startsWith('ta');
   const initialItems = [
     {
       id: 'INV-MOD-550',
@@ -133,6 +137,32 @@ export default function ManagerInventoryTracker({ isTa = false }) {
   const [editingId, setEditingId] = useState(null);
   const [tempQty, setTempQty] = useState('');
 
+  // Hydrate persisted warehouse stock from database on mount
+  useEffect(() => {
+    let active = true;
+    api.get('/reports/inventory')
+      .then((res) => {
+        const dbItems = Array.isArray(res.data?.items) ? res.data.items : [];
+        if (!active || dbItems.length === 0) return;
+        const dbBySku = new Map(dbItems.map((d) => [d.skuId || d.id, d]));
+        setItems((prev) =>
+          prev.map((item) => {
+            const dbMatch = dbBySku.get(item.id);
+            if (!dbMatch) return item;
+            return {
+              ...item,
+              stock: Number(dbMatch.stock ?? dbMatch.quantity ?? item.stock),
+              minStock: Number(dbMatch.minStock ?? dbMatch.minReorderLevel ?? item.minStock),
+              unitPrice: Number(dbMatch.unitPrice ?? item.unitPrice),
+              location: dbMatch.location || item.location
+            };
+          })
+        );
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
+
   // Persist whenever items change
   useEffect(() => {
     try {
@@ -142,10 +172,15 @@ export default function ManagerInventoryTracker({ isTa = false }) {
     }
   }, [items]);
 
+  const syncSkuToDb = (skuId, nextStock) => {
+    api.put(`/reports/inventory/${encodeURIComponent(skuId)}`, { stock: nextStock }).catch(() => {});
+  };
+
   const updateStock = (id, delta) => {
     setItems(prev => prev.map(item => {
       if (item.id === id) {
         const next = Math.max(0, item.stock + delta);
+        syncSkuToDb(id, next);
         return { ...item, stock: next };
       }
       return item;
@@ -156,6 +191,7 @@ export default function ManagerInventoryTracker({ isTa = false }) {
     const parsed = parseInt(newQty, 10);
     if (!isNaN(parsed) && parsed >= 0) {
       setItems(prev => prev.map(item => item.id === id ? { ...item, stock: parsed } : item));
+      syncSkuToDb(id, parsed);
     }
     setEditingId(null);
   };
@@ -247,7 +283,7 @@ export default function ManagerInventoryTracker({ isTa = false }) {
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder={isTa ? 'பொருட்கள் அல்லது குறியீட்டைத் தேடுங்கள்...' : 'Search components or SKU...'}
+            placeholder={t('manager.inventorySearchPlaceholder')}
             className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-800 dark:text-white outline-none focus:ring-2 focus:ring-teal-500"
           />
         </div>
@@ -265,9 +301,37 @@ export default function ManagerInventoryTracker({ isTa = false }) {
                   : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200'
               }`}
             >
-              {cat === 'all' ? (isTa ? 'அனைத்தும்' : 'All') : cat}
+              {cat === 'all' ? t('manager.inventoryAllCat') : cat}
             </button>
           ))}
+
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                const res = await api.get('/reports/export', {
+                  params: { reportType: 'inventory' },
+                  responseType: 'blob'
+                });
+                const url = window.URL.createObjectURL(
+                  new Blob([res.data], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
+                );
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `MRS_SOLAR_Inventory_Report_${new Date().toISOString().split('T')[0]}.xlsx`;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                window.URL.revokeObjectURL(url);
+              } catch (err) {
+                console.error('Inventory Excel export failed:', err);
+              }
+            }}
+            className="px-3.5 py-1.5 rounded-xl bg-[#0B1F3A] hover:bg-[#1E3A5F] text-amber-300 border border-amber-400/40 text-xs font-bold flex items-center space-x-1.5 transition-all shadow-sm shrink-0"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" />
+            <span>{t('common.exportExcel')}</span>
+          </button>
 
           <button
             type="button"
@@ -275,7 +339,7 @@ export default function ManagerInventoryTracker({ isTa = false }) {
             className="px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold flex items-center space-x-1.5 transition-all shadow-sm shrink-0"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>{isTa ? 'CSV ஏற்றுமதி' : 'Export CSV'}</span>
+            <span>{t('common.exportCsv')}</span>
           </button>
         </div>
 
@@ -287,13 +351,13 @@ export default function ManagerInventoryTracker({ isTa = false }) {
           <table className="w-full text-left text-xs">
             <thead>
               <tr className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider text-[10px]">
-                <th className="py-3 px-4">{isTa ? 'பொருள் & குறியீடு' : 'Item & SKU'}</th>
-                <th className="py-3 px-3">{isTa ? 'வகை' : 'Category'}</th>
-                <th className="py-3 px-3">{isTa ? 'கிடங்கு இருப்பிடம்' : 'Warehouse Bin'}</th>
-                <th className="py-3 px-3 text-right">{isTa ? 'விலை' : 'Unit Price'}</th>
-                <th className="py-3 px-4 text-center">{isTa ? 'இருப்பு அளவு' : 'In Stock'}</th>
-                <th className="py-3 px-4 text-right">{isTa ? 'மொத்த மதிப்பு' : 'Total Value'}</th>
-                <th className="py-3 px-4 text-center">{isTa ? 'மாற்றங்கள் (+ / -)' : 'Quick Adjust'}</th>
+                <th className="py-3 px-4">{t('manager.inventoryColItem')}</th>
+                <th className="py-3 px-3">{t('manager.inventoryColCategory')}</th>
+                <th className="py-3 px-3">{t('manager.inventoryColBin')}</th>
+                <th className="py-3 px-3 text-right">{t('manager.inventoryColPrice')}</th>
+                <th className="py-3 px-4 text-center">{t('manager.inventoryColStock')}</th>
+                <th className="py-3 px-4 text-right">{t('manager.inventoryColValue')}</th>
+                <th className="py-3 px-4 text-center">{t('manager.inventoryColAdjust')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">

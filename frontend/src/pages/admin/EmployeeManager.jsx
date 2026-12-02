@@ -6,6 +6,7 @@ import {
   Key, Edit3, Trash2, CheckCircle2, XCircle, RefreshCw, X,
   Building, User, Phone, Mail, Calendar, ChevronRight, Copy, Check
 } from 'lucide-react';
+import TurnstileWidget from '../../components/TurnstileWidget.jsx';
 
 export default function EmployeeManager() {
   const [lang, setLang] = useState(getLanguage);
@@ -38,6 +39,8 @@ export default function EmployeeManager() {
   const [copiedId, setCopiedId] = useState(null);
   const [modalError, setModalError] = useState('');
   const [editModalError, setEditModalError] = useState('');
+  const [empTurnstileToken, setEmpTurnstileToken] = useState('');
+  const [empTurnstileReset, setEmpTurnstileReset] = useState(0);
 
   // Add Employee Form
   const [addForm, setAddForm] = useState({
@@ -113,13 +116,22 @@ export default function EmployeeManager() {
   const handleAddEmployee = async (e) => {
     e.preventDefault();
     setModalError('');
+    if (!empTurnstileToken) {
+      setModalError('Security verification is still running or failed. Please retry.');
+      return;
+    }
     try {
       setSaving(true);
       const manager = employees.find(e => e.employeeId === addForm.managerId);
-      await api.post('/workforce/employees', {
-        ...addForm,
-        managerName: manager?.fullName || ''
-      });
+      await api.post(
+        '/workforce/employees',
+        {
+          ...addForm,
+          managerName: manager?.fullName || '',
+          turnstileToken: empTurnstileToken
+        },
+        { headers: { 'x-turnstile-token': empTurnstileToken } }
+      );
       setShowAddModal(false);
       setModalError('');
       setAddForm({
@@ -138,11 +150,13 @@ export default function EmployeeManager() {
       setTimeout(() => setSuccessMsg(''), 4000);
       fetchData();
     } catch (err) {
-      const msg = err.response?.data?.message || err.response?.data?.error || err.message || 'Failed to create employee';
+      const msg = err.response?.data?.error || err.response?.data?.message || err.message || 'Failed to create employee';
       setModalError(msg);
       setErrorMsg(msg);
       setTimeout(() => setErrorMsg(''), 4000);
     } finally {
+      setEmpTurnstileToken('');
+      setEmpTurnstileReset((prev) => prev + 1);
       setSaving(false);
     }
   };
@@ -737,6 +751,16 @@ export default function EmployeeManager() {
                   className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl"
                 />
               </div>
+
+              <TurnstileWidget
+                appearance="interaction-only"
+                action="admin_worker_register"
+                compact
+                resetTrigger={empTurnstileReset}
+                onVerify={(tok) => setEmpTurnstileToken(tok)}
+                onExpire={() => setEmpTurnstileToken('')}
+                onError={(msg) => setModalError(msg || 'Security verification failed. Please retry.')}
+              />
 
               <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex justify-end space-x-2">
                 <button

@@ -1,6 +1,8 @@
 import React, { useState, useRef, useEffect } from 'react';
 import api from '../utils/api.js';
 import { translations, getLanguage } from '../utils/translations.js';
+import { motion } from 'framer-motion';
+import { SolarLoadingState, SolarModalShell, useSolarMotion } from './MotionPrimitives.jsx';
 import {
   Sparkles, X, Upload, Camera, FileText, Sun, Zap, CheckCircle2,
   AlertCircle, ShieldAlert, Check, Copy, RefreshCw, Eye, ChevronRight,
@@ -28,8 +30,7 @@ export default function AiImageAnalyzerModal({ isOpen, onClose, initialType = 'E
 
   const t = translations[lang] || translations.en;
   const isTa = lang === 'ta';
-
-  if (!isOpen) return null;
+  const { prefersReduced, ease } = useSolarMotion();
 
   const tabs = [
     { id: 'EB_BILL', label: t.tabTnebBill || 'TNEB Electricity Bill', icon: Zap, endpoint: '/ai/analyze-eb-bill', field: 'billImage' },
@@ -117,8 +118,12 @@ export default function AiImageAnalyzerModal({ isOpen, onClose, initialType = 'E
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
-      <div className="bg-white dark:bg-slate-900 w-full max-w-4xl rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden flex flex-col my-auto max-h-[92vh]">
+    <SolarModalShell
+      isOpen={Boolean(isOpen)}
+      onClose={onClose}
+      backdropClassName="bg-[#0B132B]/75 backdrop-blur-sm"
+      panelClassName="bg-white dark:bg-[#0B132B] w-full max-w-4xl rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden flex flex-col my-auto max-h-[92vh]"
+    >
         
         {/* MODAL HEADER */}
         <div className="p-4 sm:p-6 bg-gradient-to-r from-slate-950 via-teal-950 to-slate-950 text-white flex items-center justify-between border-b border-teal-800/40">
@@ -288,14 +293,28 @@ export default function AiImageAnalyzerModal({ isOpen, onClose, initialType = 'E
 
               {!result ? (
                 <div className="p-8 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-center min-h-[260px] flex flex-col items-center justify-center text-slate-400">
-                  <Sparkles className="w-10 h-10 text-slate-300 dark:text-slate-700 mb-2" />
-                  <p className="text-xs font-semibold">{isTa ? 'புகைப்படத்தைப் பதிவேற்றி பகுப்பாய்வைத் தொடங்கவும்' : 'Upload an image and run analysis'}</p>
-                  <p className="text-[11px] text-slate-500 mt-1 max-w-xs">
-                    {t.emptyInspectorPrompt || 'Gemini 2.5 Flash will extract readings, detect faults, check TNEB billing, or audit rooftop installation milestones.'}
-                  </p>
+                  {loading ? (
+                    <SolarLoadingState
+                      label={t.analyzingWithGemini || 'Gemini 2.5 Flash Vision Analyzing...'}
+                      className="min-h-[200px] p-4"
+                    />
+                  ) : (
+                    <>
+                      <Sparkles className="w-10 h-10 text-slate-300 dark:text-slate-700 mb-2" />
+                      <p className="text-xs font-semibold">{isTa ? 'புகைப்படத்தைப் பதிவேற்றி பகுப்பாய்வைத் தொடங்கவும்' : 'Upload an image and run analysis'}</p>
+                      <p className="text-[11px] text-slate-500 mt-1 max-w-xs">
+                        {t.emptyInspectorPrompt || 'Gemini 2.5 Flash will extract readings, detect faults, check TNEB billing, or audit rooftop installation milestones.'}
+                      </p>
+                    </>
+                  )}
                 </div>
               ) : (
-                <div className="space-y-3">
+                <motion.div
+                  initial={prefersReduced ? false : { opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: prefersReduced ? 0.01 : 0.22, ease }}
+                  className="space-y-3"
+                >
                   
                   {/* Status Banner */}
                   <div className="p-3.5 rounded-2xl bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800 flex items-center justify-between">
@@ -539,14 +558,12 @@ export default function AiImageAnalyzerModal({ isOpen, onClose, initialType = 'E
                     </button>
                   </div>
 
-                </div>
+                </motion.div>
               )}
             </div>
 
           </div>
         </div>
-
-      </div>
-    </div>
+    </SolarModalShell>
   );
 }

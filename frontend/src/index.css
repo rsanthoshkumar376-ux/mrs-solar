@@ -5,6 +5,13 @@
 @layer base {
   body {
     @apply bg-slate-50 text-slate-900 transition-colors duration-300 font-sans;
+    font-family: 'Inter', 'Noto Sans Tamil', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  }
+
+  html[lang="ta"] body {
+    font-family: 'Noto Sans Tamil', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
   }
   
   body.dark {
@@ -137,5 +144,27 @@
     margin: 0 !important;
     width: 100% !important;
     page-break-inside: avoid;
+  }
+}
+
+/* Reduced-Motion Accessibility & Mobile GPU Optimization */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .animate-pulse,
+  .animate-pulse-soft,
+  .animate-spin,
+  .animate-bounce,
+  .animate-ping {
+    animation: none !important;
+  }
+
+  .hover-scale:hover {
+    transform: none !important;
   }
 }

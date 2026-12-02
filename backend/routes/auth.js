@@ -14,11 +14,20 @@ const router = express.Router();
 const JWT_SECRET = process.env.JWT_SECRET || 'mrs_solari_secret_key_13579';
 
 // Login route for both Customers and Owners/Admins
-router.post('/login', async (req, res) => {
+import { verifyTurnstile } from '../middleware/turnstile.js';
+import { captureBackendException, trackFailedLoginAttempt } from '../instrument.js';
+
+router.post('/login', verifyTurnstile, async (req, res) => {
   const usernameOrCustomerId = req.body.usernameOrCustomerId || req.body.username || req.body.customerId;
   const password = req.body.password;
 
   if (!usernameOrCustomerId || !password) {
+    trackFailedLoginAttempt({
+      req,
+      identifier: usernameOrCustomerId,
+      reason: 'missing_credentials',
+      status: 400
+    });
     return res.status(400).json({ message: 'Username/Customer ID and password are required' });
   }
 
@@ -102,7 +111,24 @@ router.post('/login', async (req, res) => {
 
       if (matchedEmployee) {
         if (matchedEmployee.status === 'inactive') {
+          trackFailedLoginAttempt({
+            req,
+            identifier: input,
+            reason: 'account_inactive',
+            status: 403,
+            role: matchedEmployee.role || 'worker'
+          });
           return res.status(403).json({ message: 'Your employee account has been deactivated. Please contact the administrator.' });
+        }
+        if (matchedEmployee.status === 'pending_activation' || matchedEmployee.accountStatus === 'Pending Activation') {
+          trackFailedLoginAttempt({
+            req,
+            identifier: input,
+            reason: 'account_pending_activation',
+            status: 403,
+            role: matchedEmployee.role || 'worker'
+          });
+          return res.status(403).json({ message: 'Your Worker account is pending activation. Please check your email invitation to set your User ID and password first.' });
         }
         user = {
           _id: matchedEmployee._id,
@@ -120,6 +146,12 @@ router.post('/login', async (req, res) => {
     }
 
     if (!user) {
+      trackFailedLoginAttempt({
+        req,
+        identifier: input,
+        reason: 'account_not_found',
+        status: 401
+      });
       return res.status(401).json({ message: 'No account found with that Name, Employee ID, Customer ID, or Mobile number.' });
     }
 
@@ -164,6 +196,13 @@ router.post('/login', async (req, res) => {
     }
 
     if (!isMatch) {
+      trackFailedLoginAttempt({
+        req,
+        identifier: input,
+        reason: 'invalid_password',
+        status: 401,
+        role: user.role || 'unknown'
+      });
       return res.status(401).json({ message: 'Incorrect password. (For customers, your default password is your 10-digit mobile number)' });
     }
 
@@ -203,6 +242,7 @@ router.post('/login', async (req, res) => {
       }
     });
   } catch (error) {
+    captureBackendException(error, { req, status: 500, endpoint: '/api/auth/login' });
     console.error('Login error:', error);
     res.status(500).json({ message: 'Server error during login' });
   }
@@ -591,7 +631,7 @@ router.get('/invitation/:token', async (req, res) => {
 });
 
 // Complete Account Activation (User selects their own User ID and Password)
-router.post('/activate-account', async (req, res) => {
+router.post('/activate-account', verifyTurnstile, async (req, res) => {
   try {
     const { token, username, password } = req.body;
 
@@ -701,6 +741,7 @@ router.post('/activate-account', async (req, res) => {
       if (employee) {
         await db.updateOne('employees', { _id: employee._id }, {
           status: 'active',
+          accountStatus: 'Active',
           username: cleanUsername,
           password: hashedPassword,
           passwordLastChanged: nowIso,
@@ -799,7 +840,7 @@ router.post('/activate-account', async (req, res) => {
 });
 
 // Request Password Reset Link
-router.post('/forgot-password', async (req, res) => {
+router.post('/forgot-password', verifyTurnstile, async (req, res) => {
   try {
     const { emailOrUsername } = req.body;
     if (!emailOrUsername) {
@@ -913,7 +954,7 @@ router.get('/reset-token/:token', async (req, res) => {
 });
 
 // Execute Password Reset
-router.post('/reset-password', async (req, res) => {
+router.post('/reset-password', verifyTurnstile, async (req, res) => {
   try {
     const { token, newPassword } = req.body;
     if (!token || !newPassword) {

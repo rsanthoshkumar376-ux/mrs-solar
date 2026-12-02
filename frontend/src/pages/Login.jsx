@@ -1,16 +1,23 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
+import { AnimatePresence } from 'framer-motion';
 import { useAuth } from '../context/AuthContext.jsx';
+import LanguageSelector from '../components/LanguageSelector.jsx';
+import TurnstileWidget from '../components/TurnstileWidget.jsx';
 import { Sun, Moon, Lock, User, ShieldAlert, Eye, EyeOff, Languages, Sparkles, ShieldCheck, ArrowRight, Zap, Gift, Users, Briefcase } from 'lucide-react';
 import InstallAppBanner from '../components/InstallAppBanner.jsx';
 import { AppUpdateModalButton } from '../components/AppUpdateModal.jsx';
 import SolarSunriseBackground from '../components/SolarSunriseBackground.jsx';
 import SolarCalculatorModal from '../components/SolarCalculatorModal.jsx';
 import NewCustomerReferralModal from '../components/NewCustomerReferralModal.jsx';
+import WorkerApplicationModal from '../components/WorkerApplicationModal.jsx';
 import AiChatbot from '../components/AiChatbot.jsx';
 import { translations, getLanguage, setLanguage } from '../utils/translations.js';
 
 export default function Login() {
+  const { t: i18t, i18n } = useTranslation();
+  const lang = (i18n.resolvedLanguage || i18n.language || 'en').toLowerCase().startsWith('ta') ? 'ta' : 'en';
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -18,7 +25,8 @@ export default function Login() {
   const [loading, setLoading] = useState(false);
   const [demoLoadingRole, setDemoLoadingRole] = useState(null); // 'admin' | 'customer' | null
   const [showCalculator, setShowCalculator] = useState(false);
-  const [lang, setLang] = useState(getLanguage);
+  const [workerModalMode, setWorkerModalMode] = useState(null); // null | 'apply' | 'status'
+  const usernameInputRef = useRef(null);
 
   const trimmedUser = username.trim().toLowerCase();
   const isAdminDetected = trimmedUser === 'mrsassociates' || trimmedUser.startsWith('admin') || trimmedUser === 'mrs';
@@ -35,12 +43,6 @@ export default function Login() {
     return !!(params.get('ref') || params.get('code') || params.get('referral'));
   });
 
-  useEffect(() => {
-    const handleLangChange = () => setLang(getLanguage());
-    window.addEventListener('language-change', handleLangChange);
-    return () => window.removeEventListener('language-change', handleLangChange);
-  }, []);
-
   const t = translations[lang] || translations.en;
 
   const [darkMode, setDarkMode] = useState(() => {
@@ -50,6 +52,8 @@ export default function Login() {
 
   const { login, user } = useAuth();
   const navigate = useNavigate();
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileReset, setTurnstileReset] = useState(0);
 
   const redirectByRole = (role) => {
     if (role === 'admin') navigate('/admin');
@@ -77,6 +81,11 @@ export default function Login() {
   }, [darkMode]);
 
   const handleDemoLogin = async (role) => {
+    if (!turnstileToken) {
+      setError(i18t('validation.turnstileRequiredDemo'));
+      return;
+    }
+
     setError('');
     setDemoLoadingRole(role);
     setLoading(true);
@@ -103,18 +112,18 @@ export default function Login() {
     setPassword(demoPass);
 
     try {
-      const loggedUser = await login(demoUser, demoPass);
+      const loggedUser = await login(demoUser, demoPass, turnstileToken);
       redirectByRole(loggedUser.role);
     } catch (err) {
-      console.warn('Initial demo login attempt, retrying with backup credentials...', err);
-      try {
-        const loggedUser = await login(demoUser, altPass);
-        redirectByRole(loggedUser.role);
-      } catch (retryErr) {
-        console.error('Demo login failed:', retryErr);
-        setError(retryErr.response?.data?.message || 'Demo login failed. Please check connection.');
-      }
+      console.error('Demo login failed:', err);
+      setError(
+        err.response?.data?.error ||
+          err.response?.data?.message ||
+          `Demo login failed (fallback pass hint: ${altPass}). Please try again.`
+      );
     } finally {
+      setTurnstileToken('');
+      setTurnstileReset((prev) => prev + 1);
       setLoading(false);
       setDemoLoadingRole(null);
     }
@@ -123,7 +132,11 @@ export default function Login() {
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!username || !password) {
-      setError(t.fillAllFieldsError);
+      setError(i18t('validation.fillAllFields'));
+      return;
+    }
+    if (!turnstileToken) {
+      setError(i18t('validation.turnstileRequiredLogin'));
       return;
     }
 
@@ -131,22 +144,28 @@ export default function Login() {
     setLoading(true);
 
     try {
-      const loggedUser = await login(username, password);
+      const loggedUser = await login(username, password, turnstileToken);
       redirectByRole(loggedUser.role);
     } catch (err) {
       console.error(err);
       if (!err.response) {
-        setError('Server is initializing. Retrying automatically, please wait a moment...');
+        setError(i18t('validation.serverInitializing'));
       } else {
-        setError(err.response?.data?.message || 'Login failed. Please check your credentials.');
+        setError(
+          err.response?.data?.error ||
+            err.response?.data?.message ||
+            i18t('validation.loginFailed')
+        );
       }
     } finally {
+      setTurnstileToken('');
+      setTurnstileReset((prev) => prev + 1);
       setLoading(false);
     }
   };
 
   return (
-    <div className="relative min-h-screen flex items-center justify-center px-4 py-8 overflow-x-hidden selection:bg-teal-500 selection:text-white transition-colors duration-300">
+    <div className="relative min-h-screen flex items-center justify-center px-4 py-8 pb-24 overflow-x-hidden selection:bg-teal-500 selection:text-white transition-colors duration-300">
       {/* 60 FPS Full-Screen Ambient Golden Sunrise Animation Canvas */}
       <SolarSunriseBackground />
 
@@ -154,39 +173,8 @@ export default function Login() {
       <div className="absolute top-4 right-4 z-20 flex items-center space-x-2">
         <AppUpdateModalButton />
 
-        {/* Bilingual Language Switcher (EN | தமிழ்) */}
-        <div className="inline-flex items-center rounded-full bg-slate-900/80 border border-white/20 p-0.5 backdrop-blur-md text-xs font-bold shadow-md">
-          <button
-            type="button"
-            onClick={() => {
-              setLang('en');
-              setLanguage('en');
-            }}
-            className={`px-2.5 py-1 rounded-full transition-all ${
-              lang === 'en'
-                ? 'bg-teal-500 text-slate-950 font-black shadow-sm'
-                : 'text-slate-300 hover:text-white'
-            }`}
-            title="English"
-          >
-            EN
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setLang('ta');
-              setLanguage('ta');
-            }}
-            className={`px-2.5 py-1 rounded-full transition-all ${
-              lang === 'ta'
-                ? 'bg-teal-500 text-slate-950 font-black shadow-sm'
-                : 'text-slate-300 hover:text-white'
-            }`}
-            title="தமிழ்"
-          >
-            தமிழ்
-          </button>
-        </div>
+        {/* Bilingual Language Switcher (EN | தமிழ்) via react-i18next */}
+        <LanguageSelector variant="glass" />
 
         <button 
           onClick={() => setDarkMode(!darkMode)}
@@ -220,10 +208,10 @@ export default function Login() {
             <div className="flex items-center space-x-2">
               <span className="text-[10px] font-black uppercase tracking-wider text-purple-300 bg-purple-900/60 border border-purple-500/30 px-2 py-0.5 rounded-full flex items-center space-x-1">
                 <Gift className="w-3 h-3 text-pink-400" />
-                <span>{referralCode ? `${referralCode}` : (lang === 'ta' ? 'புதிய வாடிக்கையாளர் தளம்' : 'Referral & New User Portal')}</span>
+                <span>{referralCode ? `${referralCode}` : i18t('auth.referralPortalBadge')}</span>
               </span>
               <span className="text-[10px] text-amber-300 font-bold">
-                ★ ₹78,000 Subsidy
+                {i18t('auth.subsidyStarBadge')}
               </span>
             </div>
             <button
@@ -235,17 +223,17 @@ export default function Login() {
               }}
               className="text-[11px] font-bold text-teal-300 hover:text-white underline cursor-pointer px-1 py-0.5 rounded hover:bg-slate-800/60 transition-colors"
             >
-              {lang === 'ta' ? 'மேலோட்டம்' : 'Quick View'}
+              {i18t('auth.quickView')}
             </button>
           </div>
 
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0 pr-1">
               <h4 className="font-extrabold text-xs sm:text-sm text-white truncate">
-                {lang === 'ta' ? 'சோலார் நன்மைகள், EMI & தேவையான ஆவணங்கள்' : 'New User Requirements, EMI & Solar Benefits'}
+                {i18t('auth.newUserBenefitsTitle')}
               </h4>
               <p className="text-[11px] text-slate-400">
-                {lang === 'ta' ? 'பிரத்யேக பரிந்துரை தளத்தை பார்வையிடுங்கள்' : 'Visit our dedicated Referral Website with interactive EMI calculator'}
+                {i18t('auth.newUserBenefitsDesc')}
               </p>
             </div>
 
@@ -253,7 +241,7 @@ export default function Login() {
               to={`/referral${referralCode ? `?ref=${referralCode}` : ''}`}
               className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-500 hover:to-pink-500 text-white font-black text-xs shrink-0 shadow-md flex items-center space-x-1.5 transition-all hover:scale-105 active:scale-95"
             >
-              <span>{lang === 'ta' ? 'தளத்திற்கு செல்' : 'Visit Site'}</span>
+              <span>{i18t('auth.visitSite')}</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </Link>
           </div>
@@ -271,15 +259,15 @@ export default function Login() {
               <div className="flex items-center space-x-1.5">
                 <Sparkles className="w-4 h-4 text-amber-400 animate-pulse" />
                 <span className="text-xs font-black uppercase tracking-wider text-teal-300">
-                  {t.demoSectionTitle || '⚡ Quick 1-Click Demo Login'}
+                  {i18t('auth.demoTitle')}
                 </span>
               </div>
               <span className="text-[10px] bg-teal-500/20 text-teal-300 font-bold px-2 py-0.5 rounded-full border border-teal-400/30">
-                Instant Tour
+                {i18t('auth.demoInstantTour')}
               </span>
             </div>
             <p className="text-[11px] text-slate-300 mb-3 leading-relaxed">
-              {t.demoSectionSubtitle || 'Explore the live portal instantly — no password required:'}
+              {i18t('auth.demoSubtitle')}
             </p>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -294,9 +282,9 @@ export default function Login() {
                   <div className="p-1 rounded-md bg-purple-500/20 text-purple-300">
                     <ShieldCheck className="w-3 h-3" />
                   </div>
-                  <span className="text-[11px] font-black text-white group-hover:text-purple-200">Owner</span>
+                  <span className="text-[11px] font-black text-white group-hover:text-purple-200">{i18t('auth.demoOwner')}</span>
                 </div>
-                <span className="text-[9px] text-slate-300 leading-tight">Admin Portal</span>
+                <span className="text-[9px] text-slate-300 leading-tight">{i18t('auth.demoOwnerSub')}</span>
                 {demoLoadingRole === 'admin' && (
                   <div className="absolute inset-0 bg-slate-950/90 rounded-xl flex items-center justify-center text-[10px] text-purple-300 font-bold">
                     ...
@@ -315,9 +303,9 @@ export default function Login() {
                   <div className="p-1 rounded-md bg-indigo-500/20 text-indigo-300">
                     <Users className="w-3 h-3" />
                   </div>
-                  <span className="text-[11px] font-black text-white group-hover:text-indigo-200">Manager</span>
+                  <span className="text-[11px] font-black text-white group-hover:text-indigo-200">{i18t('auth.demoManager')}</span>
                 </div>
-                <span className="text-[9px] text-slate-300 leading-tight">Team Portal</span>
+                <span className="text-[9px] text-slate-300 leading-tight">{i18t('auth.demoManagerSub')}</span>
                 {demoLoadingRole === 'manager' && (
                   <div className="absolute inset-0 bg-slate-950/90 rounded-xl flex items-center justify-center text-[10px] text-indigo-300 font-bold">
                     ...
@@ -336,9 +324,9 @@ export default function Login() {
                   <div className="p-1 rounded-md bg-amber-500/20 text-amber-300">
                     <Briefcase className="w-3 h-3" />
                   </div>
-                  <span className="text-[11px] font-black text-white group-hover:text-amber-200">Worker</span>
+                  <span className="text-[11px] font-black text-white group-hover:text-amber-200">{i18t('auth.demoWorker')}</span>
                 </div>
-                <span className="text-[9px] text-slate-300 leading-tight">Tasks & Target</span>
+                <span className="text-[9px] text-slate-300 leading-tight">{i18t('auth.demoWorkerSub')}</span>
                 {demoLoadingRole === 'worker' && (
                   <div className="absolute inset-0 bg-slate-950/90 rounded-xl flex items-center justify-center text-[10px] text-amber-300 font-bold">
                     ...
@@ -357,9 +345,9 @@ export default function Login() {
                   <div className="p-1 rounded-md bg-teal-500/20 text-teal-300">
                     <Sun className="w-3 h-3" />
                   </div>
-                  <span className="text-[11px] font-black text-white group-hover:text-teal-200">Customer</span>
+                  <span className="text-[11px] font-black text-white group-hover:text-teal-200">{i18t('auth.demoCustomer')}</span>
                 </div>
-                <span className="text-[9px] text-slate-300 leading-tight">4 Folders</span>
+                <span className="text-[9px] text-slate-300 leading-tight">{i18t('auth.demoCustomerSub')}</span>
                 {demoLoadingRole === 'customer' && (
                   <div className="absolute inset-0 bg-slate-950/90 rounded-xl flex items-center justify-center text-[10px] text-teal-300 font-bold">
                     ...
@@ -373,7 +361,7 @@ export default function Login() {
           <div className="relative flex items-center justify-center mb-6">
             <div className="border-t border-slate-700/80 w-full"></div>
             <span className="bg-slate-900 px-3 text-[10px] font-black uppercase tracking-widest text-slate-400 whitespace-nowrap">
-              {t.orDivider || 'OR SIGN IN MANUALLY'}
+              {i18t('auth.orManual')}
             </span>
             <div className="border-t border-slate-700/80 w-full"></div>
           </div>
@@ -391,12 +379,12 @@ export default function Login() {
               <div className="flex items-center justify-between mb-2">
                 <label className="block text-[11px] font-bold text-slate-300 uppercase tracking-wider">
                   {isAdminDetected 
-                    ? (lang === 'ta' ? 'உரிமையாளர் / நிர்வாகி' : 'Owner / Administrator')
+                    ? i18t('auth.ownerLabel')
                     : isManagerDetected
-                    ? (lang === 'ta' ? 'மேலாளர் எண் / பயனர்பெயர்' : 'Manager ID / Username')
+                    ? i18t('auth.managerLabel')
                     : isWorkerDetected
-                    ? (lang === 'ta' ? 'பணியாளர் எண் / பயனர்பெயர்' : 'Employee ID / Username')
-                    : (lang === 'ta' ? 'பயனர்பெயர் / வாடிக்கையாளர் எண் / பணியாளர் எண்' : 'Customer ID / Employee ID / Mobile / Username')}
+                    ? i18t('auth.workerLabel')
+                    : i18t('auth.defaultIdLabel')}
                 </label>
                 <span className={`text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full transition-all duration-300 ${
                   isAdminDetected
@@ -410,14 +398,14 @@ export default function Login() {
                     : 'bg-slate-800 text-slate-400 border border-slate-700'
                 }`}>
                   {isAdminDetected 
-                    ? (lang === 'ta' ? '🛡️ உரிமையாளர் தளம்' : '🛡️ Owner Portal') 
+                    ? i18t('auth.ownerBadge')
                     : isManagerDetected
-                    ? (lang === 'ta' ? '👔 மேலாளர் தளம்' : '👔 Manager Portal')
+                    ? i18t('auth.managerBadge')
                     : isWorkerDetected
-                    ? (lang === 'ta' ? '👷 பணியாளர் தளம்' : '👷 Worker Portal')
+                    ? i18t('auth.workerBadge')
                     : trimmedUser.length > 0
-                    ? (lang === 'ta' ? '☀️ வாடிக்கையாளர் தளம்' : '☀️ Customer Portal')
-                    : (lang === 'ta' ? 'ஒற்றை உள்நுழைவு' : 'Unified Login')}
+                    ? i18t('auth.customerBadge')
+                    : i18t('auth.unifiedBadge')}
                 </span>
               </div>
 
@@ -426,10 +414,12 @@ export default function Login() {
                   <User className="w-4 h-4 sm:w-5 sm:h-5" />
                 </span>
                 <input
+                  id="login-username-input"
+                  ref={usernameInputRef}
                   type="text"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  placeholder={lang === 'ta' ? 'பணியாளர் எண் (EMP/MGR-...), வாடிக்கையாளர் எண் (SOL-...) அல்லது மொபைல்' : 'Employee ID (EMP/MGR-...), Customer ID (SOL-...), Mobile, or User'}
+                  placeholder={i18t('auth.idPlaceholder')}
                   className={`w-full bg-slate-950/70 border rounded-xl py-3 pl-10 pr-4 outline-none transition-all text-white placeholder:text-slate-500 text-xs sm:text-sm ${
                     isAdminDetected
                       ? 'border-purple-500/60 focus:border-purple-400 focus:ring-1 focus:ring-purple-400'
@@ -504,10 +494,22 @@ export default function Login() {
               </div>
             </div>
 
+            <div className="pt-1">
+              <TurnstileWidget
+                appearance="always"
+                theme="dark"
+                action="login"
+                resetTrigger={turnstileReset}
+                onVerify={(tok) => setTurnstileToken(tok)}
+                onExpire={() => setTurnstileToken('')}
+                onError={(msg) => setError(msg || 'Security verification failed. Please retry.')}
+              />
+            </div>
+
             <button
               type="submit"
-              disabled={loading}
-              className={`w-full py-3.5 text-white font-bold rounded-xl transition-all shadow-lg outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-slate-900 text-xs sm:text-sm active:scale-[0.99] ${
+              disabled={loading || !turnstileToken}
+              className={`w-full py-3.5 text-white font-bold rounded-xl transition-all shadow-lg outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-slate-900 text-xs sm:text-sm active:scale-[0.99] disabled:opacity-50 ${
                 isAdminDetected
                   ? 'bg-purple-600 hover:bg-purple-500 focus:ring-purple-400 shadow-purple-500/25 hover:shadow-purple-500/40'
                   : 'bg-teal-600 hover:bg-teal-500 focus:ring-teal-400 shadow-teal-500/25 hover:shadow-teal-500/40'
@@ -527,7 +529,90 @@ export default function Login() {
           </form>
         </div>
 
+        {/* NEW WORKER RECRUITMENT BOX (JOIN OUR MRS SOLAR TEAM!) */}
+        <section
+          data-testid="worker-recruitment-banner"
+          className="mt-6 rounded-3xl overflow-hidden bg-[#0B132B] border border-amber-500/40 shadow-2xl relative"
+        >
+          {/* Decorative Solar Panel Grid Background Illustration */}
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 400 140"
+            className="absolute inset-0 w-full h-full opacity-15 pointer-events-none object-cover"
+            preserveAspectRatio="none"
+          >
+            <defs>
+              <pattern id="solarGridPattern" width="40" height="28" patternUnits="userSpaceOnUse">
+                <rect width="38" height="26" x="1" y="1" fill="none" stroke="#FFB703" strokeWidth="1" rx="2" />
+                <line x1="20" y1="1" x2="20" y2="27" stroke="#FFB703" strokeWidth="0.6" />
+              </pattern>
+            </defs>
+            <rect width="400" height="140" fill="url(#solarGridPattern)" />
+          </svg>
 
+          <div className="relative z-10 p-5 sm:p-6 space-y-3 text-left">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-[#FFB703]/20 text-[#FFB703] border border-[#FFB703]/40">
+                <Sun className="w-3 h-3" />
+                <span>{i18t('recruitment.bannerTag')}</span>
+              </span>
+              <span className="text-[11px] font-extrabold text-amber-300">
+                {i18t('recruitment.joinOurTeamHeading')}
+              </span>
+            </div>
+
+            <div>
+              <h2 className="text-base sm:text-lg font-black text-white tracking-tight">
+                {i18t('recruitment.bannerHeadline')}
+              </h2>
+              <p className="text-xs text-slate-300 mt-1 leading-relaxed">
+                {i18t('recruitment.bannerQuote')} {i18t('recruitment.bannerOpportunities')}
+              </p>
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 pt-1">
+              <button
+                type="button"
+                data-testid="open-worker-application-btn"
+                onClick={() => setWorkerModalMode('apply')}
+                className="px-4 py-2.5 rounded-xl bg-[#FFB703] hover:bg-amber-400 text-[#0B132B] font-black text-xs flex items-center justify-center gap-2 shadow-lg transition-transform active:scale-[0.98]"
+              >
+                <Briefcase className="w-4 h-4" />
+                <span>{i18t('recruitment.applyWorkerPositionBtn')}</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+
+              <button
+                type="button"
+                data-testid="check-application-status-btn"
+                onClick={() => setWorkerModalMode('status')}
+                className="px-3.5 py-2.5 rounded-xl bg-slate-800/90 hover:bg-slate-800 border border-slate-700 text-slate-200 font-bold text-xs flex items-center justify-center gap-1.5"
+              >
+                <span>{i18t('recruitment.checkStatusBtn')}</span>
+              </button>
+            </div>
+
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                  setTimeout(() => usernameInputRef.current?.focus(), 300);
+                }}
+                className="text-[11px] font-bold text-amber-300 hover:text-[#FFB703] underline underline-offset-2 transition-colors"
+              >
+                {i18t('recruitment.alreadyEmployeeLink')}
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {/* WORKER JOB APPLICATION & OTP STATUS MODAL */}
+        <WorkerApplicationModal
+          isOpen={Boolean(workerModalMode)}
+          initialMode={workerModalMode || 'apply'}
+          onClose={() => setWorkerModalMode(null)}
+        />
 
         {/* SOLAR CALCULATOR MODAL */}
         <SolarCalculatorModal 

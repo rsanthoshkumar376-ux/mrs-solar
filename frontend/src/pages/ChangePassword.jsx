@@ -1,7 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { useAuth } from '../context/AuthContext.jsx';
 import api from '../utils/api.js';
-import { translations, getLanguage } from '../utils/translations.js';
+import { translations } from '../utils/translations.js';
 import { 
   KeyRound, Lock, Eye, EyeOff, ShieldCheck, AlertCircle, 
   CheckCircle2, ArrowRight, ShieldAlert, Sparkles, RefreshCw
@@ -9,14 +10,8 @@ import {
 
 export default function ChangePassword() {
   const { user } = useAuth();
-  const [lang, setLang] = useState(getLanguage);
-
-  useEffect(() => {
-    const handleLangChange = () => setLang(getLanguage());
-    window.addEventListener('language-change', handleLangChange);
-    return () => window.removeEventListener('language-change', handleLangChange);
-  }, []);
-
+  const { t: i18t, i18n } = useTranslation();
+  const lang = (i18n.resolvedLanguage || i18n.language || 'en').toLowerCase().startsWith('ta') ? 'ta' : 'en';
   const t = translations[lang] || translations.en;
   const isTa = lang === 'ta';
 
@@ -58,32 +53,32 @@ export default function ChangePassword() {
     setSuccess('');
 
     if (!currentPassword) {
-      setError(isTa ? 'உங்கள் தற்போதைய கடவுச்சொல்லை உள்ளிடவும்.' : 'Please enter your current password.');
+      setError(i18t('validation.currentPasswordRequired'));
       return;
     }
 
     if (!hasMinLength) {
-      setError(isTa ? 'புதிய கடவுச்சொல் குறைந்தது 8 எழுத்துக்கள் நீளமாக இருக்க வேண்டும்.' : 'New password must be at least 8 characters long.');
+      setError(i18t('validation.passwordMinLength8'));
       return;
     }
 
     if (!hasUpperCase || !hasLowerCase) {
-      setError(isTa ? 'புதிய கடவுச்சொல்லில் பெரிய (A-Z) மற்றும் சிறிய (a-z) எழுத்துகள் இரண்டும் இருக்க வேண்டும்.' : 'New password must contain both uppercase (A-Z) and lowercase (a-z) letters.');
+      setError(i18t('validation.passwordUpperLower'));
       return;
     }
 
     if (!hasNumberOrSymbol) {
-      setError(isTa ? 'புதிய கடவுச்சொல்லில் குறைந்தது ஒரு எண் (0-9) அல்லது குறியீடு இருக்க வேண்டும்.' : 'New password must contain at least one number (0-9) or special symbol.');
+      setError(i18t('validation.passwordNumberSymbol'));
       return;
     }
 
     if (newPassword !== confirmPassword) {
-      setError(isTa ? 'புதிய கடவுச்சொல்லும் உறுதிப்படுத்தல் கடவுச்சொல்லும் பொருந்தவில்லை.' : 'New password and confirmation do not match.');
+      setError(i18t('validation.passwordsDoNotMatch'));
       return;
     }
 
     if (currentPassword === newPassword) {
-      setError(isTa ? 'புதிய கடவுச்சொல் பழைய கடவுச்சொல்லாக இருக்கக்கூடாது.' : 'New password cannot be the same as your current password.');
+      setError(i18t('validation.passwordCannotMatchOld'));
       return;
     }
 

@@ -6,6 +6,13 @@ import { resolveCustomerDocumentUrls, maskAadhaar } from '../utils/storage.js';
 import { getActiveUpiAccount } from '../utils/upiConfig.js';
 import { calculateSolarStats, getFormattedDate } from '../utils/solarStats.js';
 import { enrichCustomerWithSubsidy } from '../utils/subsidyHelper.js';
+import { validateBody } from '../middleware/validate.js';
+import {
+  customerAutopaySchema,
+  customerSubmitUtrSchema,
+  customerTicketSchema,
+  solarLogEntrySchema
+} from '../schemas/mrsSolarSchemas.js';
 
 const router = express.Router();
 
@@ -111,16 +118,28 @@ router.get('/payments', authenticateToken, authorizeRole(['customer']), async (r
   }
 });
 
-// 3. Customer Notifications
+// 3. Notifications (Customer, Admin, Manager & Worker)
 router.get('/notifications', authenticateToken, async (req, res) => {
   try {
-    const { role, customerId } = req.user;
+    const { role, customerId, employeeId, username, id } = req.user;
     let notifications = [];
 
     if (role === 'admin') {
       notifications = await db.find('notifications', { role: 'admin' });
     } else if (role === 'customer' && customerId) {
       notifications = await db.find('notifications', { customerId, role: 'customer' });
+    } else if (role === 'manager' || role === 'worker' || role === 'technician') {
+      const targetEmpId = employeeId || username || id;
+      const allNotifs = await db.find('notifications');
+      notifications = (allNotifs || []).filter((n) => {
+        const matchesRecipient =
+          (targetEmpId && n.recipientId === targetEmpId) ||
+          (employeeId && n.employeeId === employeeId) ||
+          (username && n.recipientUsername === username);
+        if (!matchesRecipient) return false;
+        if (role === 'manager') return !n.role || n.role === 'manager';
+        return !n.role || n.role === 'worker' || n.role === 'technician';
+      });
     }
 
     // Sort in reverse chronological order
@@ -136,15 +155,20 @@ router.get('/notifications', authenticateToken, async (req, res) => {
 router.post('/notifications/read', authenticateToken, async (req, res) => {
   const { id } = req.body;
   try {
+    const { role, customerId, employeeId, username, id: userId } = req.user;
     if (id) {
       await db.updateOne('notifications', { _id: id }, { read: true });
     } else {
       // Mark all read for this user
-      const { role, customerId } = req.user;
       if (role === 'admin') {
         await db.updateMany('notifications', { role: 'admin' }, { read: true });
       } else if (role === 'customer' && customerId) {
         await db.updateMany('notifications', { customerId, role: 'customer' }, { read: true });
+      } else if (role === 'manager' || role === 'worker' || role === 'technician') {
+        const targetEmpId = employeeId || username || userId;
+        if (targetEmpId) {
+          await db.updateMany('notifications', { recipientId: targetEmpId }, { read: true });
+        }
       }
     }
     res.json({ message: 'Notifications marked as read' });
@@ -158,12 +182,15 @@ router.post('/notifications/read', authenticateToken, async (req, res) => {
 router.delete('/notifications', authenticateToken, async (req, res) => {
   const id = req.body?.id || req.query?.id;
   try {
-    const { role, customerId } = req.user;
+    const { role, customerId, employeeId, username, id: userId } = req.user;
+    const targetEmpId = employeeId || username || userId;
     if (id) {
       if (role === 'admin') {
         await db.deleteOne('notifications', { _id: id });
       } else if (role === 'customer' && customerId) {
         await db.deleteOne('notifications', { _id: id, customerId });
+      } else if (targetEmpId) {
+        await db.deleteOne('notifications', { _id: id, recipientId: targetEmpId });
       }
       return res.json({ message: 'Notification removed successfully' });
     } else {
@@ -172,6 +199,8 @@ router.delete('/notifications', authenticateToken, async (req, res) => {
         await db.deleteMany('notifications', { role: 'admin' });
       } else if (role === 'customer' && customerId) {
         await db.deleteMany('notifications', { customerId, role: 'customer' });
+      } else if (targetEmpId) {
+        await db.deleteMany('notifications', { recipientId: targetEmpId });
       }
       return res.json({ message: 'All notifications cleared successfully' });
     }
@@ -226,7 +255,7 @@ router.post('/notify-payment', authenticateToken, authorizeRole(['customer']), a
 });
 
 // 6. Direct UTR Submission endpoint
-router.post('/submit-utr', authenticateToken, authorizeRole(['customer']), async (req, res) => {
+router.post('/submit-utr', authenticateToken, authorizeRole(['customer']), validateBody(customerSubmitUtrSchema), async (req, res) => {
   try {
     const customerId = req.user.customerId;
     const { emiNumber, utrNumber, amount } = req.body;
@@ -289,7 +318,7 @@ router.get('/solar-stats', authenticateToken, authorizeRole(['customer']), async
 });
 
 // 7. Log Daily Solar Generation & Runtime (Customer self-service)
-router.post('/solar-log', authenticateToken, authorizeRole(['customer']), async (req, res) => {
+router.post('/solar-log', authenticateToken, authorizeRole(['customer']), validateBody(solarLogEntrySchema), async (req, res) => {
   try {
     const customerId = req.user.customerId;
     if (!customerId) return res.status(400).json({ message: 'Customer ID required' });
@@ -341,7 +370,7 @@ router.post('/solar-log', authenticateToken, authorizeRole(['customer']), async 
 });
 
 // 4. Customer Submit Maintenance & Service Request Ticket
-router.post('/tickets', authenticateToken, authorizeRole(['customer']), async (req, res) => {
+router.post('/tickets', authenticateToken, authorizeRole(['customer']), validateBody(customerTicketSchema), async (req, res) => {
   try {
     const customerId = req.user.customerId;
     const customer = await db.findOne('customers', { customerId });
@@ -378,7 +407,7 @@ router.get('/tickets', authenticateToken, authorizeRole(['customer']), async (re
 });
 
 // 5. Customer Set Up / Manage AutoPay (UPI Mandate or Bank Standing Instruction)
-router.post('/autopay', authenticateToken, authorizeRole(['customer']), async (req, res) => {
+router.post('/autopay', authenticateToken, authorizeRole(['customer']), validateBody(customerAutopaySchema), async (req, res) => {
   try {
     const customerId = req.user.customerId;
     const { status, type, mandateRef, bankName, upiId } = req.body;

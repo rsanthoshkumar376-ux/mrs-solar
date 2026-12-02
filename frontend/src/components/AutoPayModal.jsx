@@ -7,6 +7,7 @@ import {
 import api from '../utils/api.js';
 import { formatCurrency, formatDate } from '../utils/format.js';
 import { OWNER_PAYMENT_PHONE } from '../utils/whatsapp.js';
+import { SolarModalShell } from './MotionPrimitives.jsx';
 
 export default function AutoPayModal({ isOpen, onClose, customer, onSuccess }) {
   const [activeTab, setActiveTab] = useState('upi'); // 'upi' | 'bank' | 'assist'
@@ -16,14 +17,12 @@ export default function AutoPayModal({ isOpen, onClose, customer, onSuccess }) {
   const [saving, setSaving] = useState(false);
   const [lang, setLang] = useState(() => localStorage.getItem('appLanguage') || 'en');
 
-  if (!isOpen || !customer) return null;
-
   const isTa = lang === 'ta';
-  const autoPay = customer.autoPay || {};
+  const autoPay = customer?.autoPay || {};
   const isAlreadyActive = autoPay.status === 'Active';
 
-  const monthlyEmi = customer.monthlyEmi || 0;
-  const emiSchedule = customer.emiSchedule || [];
+  const monthlyEmi = customer?.monthlyEmi || 0;
+  const emiSchedule = customer?.emiSchedule || [];
   const nextPendingEmi = emiSchedule.find(e => e.status !== 'Paid');
   const nextDueDate = nextPendingEmi?.dueDate || customer.nextEmiDate || new Date().toISOString();
 
@@ -111,8 +110,12 @@ Monthly EMI: ₹${monthlyEmi}`;
   };
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto p-3 sm:p-4 flex items-center justify-center bg-slate-950/80 backdrop-blur-md animate-fade-in no-print">
-      <div className="w-full max-w-xl bg-slate-900 border border-teal-500/30 rounded-3xl shadow-2xl relative overflow-hidden my-auto max-h-[94vh] flex flex-col text-white">
+    <SolarModalShell
+      isOpen={Boolean(isOpen && customer)}
+      onClose={onClose}
+      backdropClassName="bg-slate-950/80 backdrop-blur-md no-print"
+      panelClassName="w-full max-w-xl bg-slate-900 border border-[#FFB703]/40 rounded-3xl shadow-2xl relative overflow-hidden my-auto max-h-[94vh] flex flex-col text-white"
+    >
         
         {/* Glow Effects */}
         <div className="absolute top-0 right-0 w-64 h-64 bg-teal-500/10 rounded-full blur-3xl pointer-events-none"></div>
@@ -442,8 +445,6 @@ Monthly EMI: ₹${monthlyEmi}`;
             {isTa ? 'மூடு' : 'Close'}
           </button>
         </div>
-
-      </div>
-    </div>
+    </SolarModalShell>
   );
 }

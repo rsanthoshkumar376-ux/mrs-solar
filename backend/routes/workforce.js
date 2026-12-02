@@ -1,7 +1,22 @@
 import express from 'express';
+import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import { db } from '../database/db.js';
 import { authenticateToken, authorizeRole } from '../middleware/auth.js';
+import { trackBackendAnalytics } from '../utils/posthog.js';
+import { deduplicateEmployees } from '../utils/salaryPerformanceEngine.js';
+import { sendAccountInvitationEmail, sendInstallationUpdateEmail } from '../utils/email.js';
+import { validateBody } from '../middleware/validate.js';
+import {
+  solarProjectCreateSchema,
+  solarProjectUpdateSchema,
+  taskCreateSchema,
+  taskStatusUpdateSchema,
+  taskSubmitSchema,
+  workforceEmployeeCreateSchema,
+  workforceEmployeeUpdateSchema,
+  workforceResetPasswordSchema
+} from '../schemas/mrsSolarSchemas.js';
 
 const router = express.Router();
 
@@ -282,7 +297,7 @@ export async function seedWorkforceDefaults() {
 // GET /api/workforce/employees (Owner: all; Manager: team members)
 router.get('/employees', authenticateToken, authorizeRole(['admin', 'manager']), async (req, res) => {
   try {
-    let employees = await db.find('employees');
+    let employees = deduplicateEmployees((await db.find('employees')) || []);
     
     // If manager, filter by employees assigned to this manager or team
     if (req.user.role === 'manager') {
@@ -311,7 +326,9 @@ router.get('/employees', authenticateToken, authorizeRole(['admin', 'manager']),
 });
 
 // POST /api/workforce/employees (Owner only)
-router.post('/employees', authenticateToken, authorizeRole(['admin']), async (req, res) => {
+import { verifyTurnstile } from '../middleware/turnstile.js';
+
+router.post('/employees', authenticateToken, authorizeRole(['admin']), verifyTurnstile, validateBody(workforceEmployeeCreateSchema), async (req, res) => {
   try {
     const { fullName, email, mobileNumber, role, department, designation, managerId, joiningDate, address, username, password } = req.body;
 
@@ -392,6 +409,45 @@ router.post('/employees', authenticateToken, authorizeRole(['admin']), async (re
       password: hashedPassword
     });
 
+    // Optional single-use activation invitation link (NEVER sends plain-text password)
+    let invitationSent = false;
+    if (req.body?.sendInvite === true && cleanEmail) {
+      try {
+        const activationToken = crypto.randomBytes(32).toString('hex');
+        const nowIso = new Date().toISOString();
+        const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+        await db.create('account_invitations', {
+          token: activationToken,
+          invitationType: 'worker',
+          targetId: employeeId,
+          fullName: newEmp.fullName,
+          email: cleanEmail,
+          mobileNumber: cleanMobile,
+          createdById: req.user?.username || 'admin',
+          createdByName: req.user?.fullName || 'MRS SOLAR Owner',
+          createdByRole: 'Owner',
+          status: 'pending',
+          expiresAt,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        });
+        const inviteRes = await sendAccountInvitationEmail({
+          to: cleanEmail,
+          fullName: newEmp.fullName,
+          category: newEmp.role === 'manager' ? 'Manager' : 'Worker',
+          registrationId: employeeId,
+          activationToken,
+          invitedByName: req.user?.fullName || 'MRS SOLAR Owner',
+          invitedByRole: 'Owner',
+          department: newEmp.department,
+          designation: newEmp.designation
+        });
+        invitationSent = inviteRes.success !== false;
+      } catch (invErr) {
+        console.warn('[Workforce] Employee invitation email note:', invErr?.message);
+      }
+    }
+
     // Also record in audit log
     await db.create('audit_logs', {
       actor: req.user.username || 'admin',
@@ -402,15 +458,69 @@ router.post('/employees', authenticateToken, authorizeRole(['admin']), async (re
     }).catch(() => {});
 
     const { password: _, ...safeEmp } = newEmp;
-    res.status(201).json({ success: true, message: `Employee ${employeeId} (${newEmp.fullName}) created successfully`, employee: safeEmp });
+    res.status(201).json({ success: true, message: `Employee ${employeeId} (${newEmp.fullName}) created successfully`, employee: safeEmp, invitationSent });
   } catch (err) {
     console.error('Create employee error:', err);
     res.status(500).json({ message: 'Failed to create employee' });
   }
 });
 
+// POST /api/workforce/employees/:id/resend-invite (Owner/Manager sends activation link without passwords)
+router.post('/employees/:id/resend-invite', authenticateToken, authorizeRole(['admin', 'manager']), async (req, res) => {
+  try {
+    const emp =
+      (await db.findOne('employees', { _id: req.params.id })) ||
+      (await db.findOne('employees', { employeeId: req.params.id }));
+    if (!emp) return res.status(404).json({ message: 'Employee not found' });
+
+    const recipient = String(req.body?.email || emp.email || '').trim().toLowerCase();
+    if (!recipient || !recipient.includes('@')) {
+      return res.status(400).json({ message: 'Valid worker/staff email is required.' });
+    }
+
+    const activationToken = crypto.randomBytes(32).toString('hex');
+    const nowIso = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+    await db.create('account_invitations', {
+      token: activationToken,
+      invitationType: 'worker',
+      targetId: emp.employeeId,
+      fullName: emp.fullName,
+      email: recipient,
+      mobileNumber: emp.mobileNumber,
+      createdById: req.user?.employeeId || req.user?.username || 'admin',
+      createdByName: req.user?.fullName || 'Operations Team',
+      createdByRole: req.user?.role === 'admin' ? 'Owner' : 'Manager',
+      status: 'pending',
+      expiresAt,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    });
+
+    const emailResult = await sendAccountInvitationEmail({
+      to: recipient,
+      fullName: emp.fullName,
+      category: emp.role === 'manager' ? 'Manager' : 'Worker',
+      registrationId: emp.employeeId,
+      activationToken,
+      invitedByName: req.user?.fullName || 'Operations Team',
+      invitedByRole: req.user?.role === 'admin' ? 'Owner' : 'Manager',
+      department: emp.department,
+      designation: emp.designation
+    });
+
+    res.json({
+      success: emailResult.success !== false,
+      message: emailResult.success !== false ? `Activation invitation sent to ${recipient}` : `Failed to send invitation: ${emailResult.error || emailResult.reason}`,
+      delivery: emailResult
+    });
+  } catch (err) {
+    res.status(500).json({ message: 'Failed to send worker invitation' });
+  }
+});
+
 // PUT /api/workforce/employees/:id (Owner, or Manager editing assigned worker)
-router.put('/employees/:id', authenticateToken, authorizeRole(['admin', 'manager']), async (req, res) => {
+router.put('/employees/:id', authenticateToken, authorizeRole(['admin', 'manager']), validateBody(workforceEmployeeUpdateSchema), async (req, res) => {
   try {
     const emp = await db.findOne('employees', { _id: req.params.id }) || await db.findOne('employees', { employeeId: req.params.id });
     if (!emp) return res.status(404).json({ message: 'Employee not found' });
@@ -452,7 +562,7 @@ router.put('/employees/:id', authenticateToken, authorizeRole(['admin', 'manager
 });
 
 // POST /api/workforce/employees/:id/reset-password (Owner only)
-router.post('/employees/:id/reset-password', authenticateToken, authorizeRole(['admin']), async (req, res) => {
+router.post('/employees/:id/reset-password', authenticateToken, authorizeRole(['admin']), validateBody(workforceResetPasswordSchema), async (req, res) => {
   try {
     const { newPassword } = req.body;
     if (!newPassword || newPassword.length < 4) {
@@ -678,7 +788,7 @@ router.get('/tasks', authenticateToken, authorizeRole(['admin', 'manager', 'work
 });
 
 // POST /api/workforce/tasks (Owner or Manager)
-router.post('/tasks', authenticateToken, authorizeRole(['admin', 'manager']), async (req, res) => {
+router.post('/tasks', authenticateToken, authorizeRole(['admin', 'manager']), validateBody(taskCreateSchema), async (req, res) => {
   try {
     const { title, description, category, priority, assignedToId, customerId, customerName, location, deadline, targetId } = req.body;
 
@@ -738,7 +848,7 @@ router.post('/tasks', authenticateToken, authorizeRole(['admin', 'manager']), as
 });
 
 // POST /api/workforce/tasks/:id/status (Worker updates progress / accepts)
-router.post('/tasks/:id/status', authenticateToken, authorizeRole(['worker', 'manager', 'admin']), async (req, res) => {
+router.post('/tasks/:id/status', authenticateToken, authorizeRole(['worker', 'manager', 'admin']), validateBody(taskStatusUpdateSchema), async (req, res) => {
   try {
     const { status, progress, notes } = req.body;
     const task = await db.findOne('tasks', { _id: req.params.id }) || await db.findOne('tasks', { taskId: req.params.id });
@@ -760,6 +870,19 @@ router.post('/tasks/:id/status', authenticateToken, authorizeRole(['worker', 'ma
     if (notes !== undefined) updateData.notes = notes;
 
     const updated = await db.updateOne('tasks', { _id: task._id }, updateData);
+
+    if (status === 'In Progress') {
+      trackBackendAnalytics({
+        event: 'worker_task_started',
+        user: req.user,
+        req,
+        properties: {
+          portal_section: req.user.role === 'worker' ? 'worker' : 'manager',
+          task_category: task.category || 'general'
+        }
+      }).catch(() => {});
+    }
+
     res.json({ success: true, message: 'Task progress updated', task: updated });
   } catch (err) {
     res.status(500).json({ message: 'Failed to update task status' });
@@ -767,7 +890,7 @@ router.post('/tasks/:id/status', authenticateToken, authorizeRole(['worker', 'ma
 });
 
 // POST /api/workforce/tasks/:id/submit (Worker submits completed task for approval)
-router.post('/tasks/:id/submit', authenticateToken, authorizeRole(['worker']), async (req, res) => {
+router.post('/tasks/:id/submit', authenticateToken, authorizeRole(['worker']), validateBody(taskSubmitSchema), async (req, res) => {
   try {
     const { submissionNotes, evidenceUrl } = req.body;
     const task = await db.findOne('tasks', { _id: req.params.id }) || await db.findOne('tasks', { taskId: req.params.id });
@@ -795,6 +918,18 @@ router.post('/tasks/:id/submit', authenticateToken, authorizeRole(['worker']), a
       taskId: task._id,
       read: false,
       createdAt: new Date().toISOString()
+    }).catch(() => {});
+
+    trackBackendAnalytics({
+      event: 'worker_task_submitted',
+      user: req.user,
+      req,
+      properties: {
+        portal_section: 'worker',
+        task_category: task.category || 'general',
+        task_priority: task.priority || 'Medium',
+        progress: 100
+      }
     }).catch(() => {});
 
     res.json({ success: true, message: 'Task submitted for manager approval', task: updated });
@@ -842,6 +977,17 @@ router.post('/tasks/:id/approve', authenticateToken, authorizeRole(['admin', 'ma
       createdAt: new Date().toISOString()
     }).catch(() => {});
 
+    trackBackendAnalytics({
+      event: 'worker_task_approved',
+      user: req.user,
+      req,
+      properties: {
+        portal_section: req.user.role === 'admin' ? 'owner_admin' : 'manager',
+        task_category: task.category || 'general',
+        reviewer_role: req.user.role
+      }
+    }).catch(() => {});
+
     res.json({ success: true, message: 'Task successfully approved and added to target achievement', task: updated });
   } catch (err) {
     console.error('Task approval error:', err);
@@ -874,6 +1020,17 @@ router.post('/tasks/:id/reject', authenticateToken, authorizeRole(['admin', 'man
       taskId: task._id,
       read: false,
       createdAt: new Date().toISOString()
+    }).catch(() => {});
+
+    trackBackendAnalytics({
+      event: 'worker_task_rejected',
+      user: req.user,
+      req,
+      properties: {
+        portal_section: req.user.role === 'admin' ? 'owner_admin' : 'manager',
+        task_category: task.category || 'general',
+        new_status: newStatus
+      }
     }).catch(() => {});
 
     res.json({ success: true, message: `Task set to ${newStatus}`, task: updated });
@@ -911,13 +1068,24 @@ async function updateTargetsOnTaskApproval(task) {
 // GET /api/workforce/targets
 router.get('/targets', authenticateToken, authorizeRole(['admin', 'manager', 'worker']), async (req, res) => {
   try {
-    let targets = await db.find('targets');
+    const rawTargets = (await db.find('targets')) || [];
+    const targetByKey = new Map();
+    for (const t of rawTargets) {
+      const k = t.targetId || t._id;
+      if (!k) continue;
+      const prev = targetByKey.get(k);
+      if (!prev || Date.parse(t.updatedAt || t.createdAt || 0) >= Date.parse(prev.updatedAt || prev.createdAt || 0)) {
+        targetByKey.set(k, t);
+      }
+    }
+    let targets = Array.from(targetByKey.values());
+    const allEmps = deduplicateEmployees((await db.find('employees')) || []);
+    const empById = new Map(allEmps.map((e) => [e.employeeId, e]));
     const { period, category, employeeId } = req.query;
 
     if (req.user.role === 'worker') {
       targets = targets.filter(t => t.assignedToId === req.user.employeeId);
     } else if (req.user.role === 'manager') {
-      const allEmps = await db.find('employees');
       const teamWorkers = allEmps.filter(e => e.managerId === req.user.employeeId).map(e => e.employeeId);
       targets = targets.filter(t => 
         t.managerId === req.user.employeeId || 
@@ -938,6 +1106,14 @@ router.get('/targets', authenticateToken, authorizeRole(['admin', 'manager', 'wo
       const completed = Number(tgt.approvedCount) || 0;
       const achievementPct = Math.min(100, Math.round((completed / targetVal) * 100));
       const remaining = Math.max(0, targetVal - completed);
+      const assigneeEmp = empById.get(tgt.assignedToId);
+      const assignedName =
+        tgt.assignedName ||
+        tgt.assignedToName ||
+        assigneeEmp?.fullName ||
+        tgt.assignedTo ||
+        tgt.assignedToId ||
+        'Team Member';
       
       let dynamicStatus = tgt.status || 'In Progress';
       if (completed >= targetVal) dynamicStatus = 'Completed';
@@ -946,6 +1122,8 @@ router.get('/targets', authenticateToken, authorizeRole(['admin', 'manager', 'wo
 
       return {
         ...tgt,
+        assignedName,
+        assignedToName: tgt.assignedToName || assignedName,
         approvedCount: completed,
         remaining,
         achievementPct,
@@ -1113,6 +1291,16 @@ router.post('/attendance/check-in', authenticateToken, authorizeRole(['worker', 
       workingHours: '0h 0m'
     });
 
+    trackBackendAnalytics({
+      event: 'worker_attendance_punched',
+      user: req.user,
+      req,
+      properties: {
+        portal_section: req.user.role === 'worker' ? 'worker' : 'manager',
+        punch_type: 'check_in'
+      }
+    }).catch(() => {});
+
     res.json({ success: true, message: `Checked in successfully at ${checkInTime}`, record: newRecord });
   } catch (err) {
     res.status(500).json({ message: 'Check-in failed' });
@@ -1268,7 +1456,7 @@ router.get('/projects', authenticateToken, authorizeRole(['admin', 'manager', 'w
 });
 
 // POST /api/workforce/projects (Owner or Manager)
-router.post('/projects', authenticateToken, authorizeRole(['admin', 'manager']), async (req, res) => {
+router.post('/projects', authenticateToken, authorizeRole(['admin', 'manager']), validateBody(solarProjectCreateSchema), async (req, res) => {
   try {
     const {
       customerId,
@@ -1426,6 +1614,34 @@ router.post('/projects', authenticateToken, authorizeRole(['admin', 'manager']),
       createdAt: new Date().toISOString()
     });
 
+    trackBackendAnalytics({
+      event: 'installation_project_created',
+      user: req.user,
+      req,
+      properties: {
+        portal_section: req.user.role === 'admin' ? 'owner_admin' : 'manager',
+        capacity_kw: finalCapacity,
+        milestones_count: finalMilestones.length
+      }
+    }).catch(() => {});
+
+    const linkedCust =
+      allCustomers.find((c) => c.customerId === targetCustomerId) ||
+      (await db.findOne('customers', { customerId: targetCustomerId }).catch(() => null));
+    const notifyEmail = String(req.body?.customerEmail || linkedCust?.email || '').trim().toLowerCase();
+    if (notifyEmail && notifyEmail.includes('@')) {
+      sendInstallationUpdateEmail({
+        to: notifyEmail,
+        customer: linkedCust || { customerId: targetCustomerId, fullName: finalCustName, email: notifyEmail, address: finalAddress, solarCapacity: finalCapacity },
+        project: newProject,
+        stageTitle: finalMilestones[0]?.title || 'Solar Project Scheduled & Feasibility Initiated',
+        milestoneStatus: 'In Progress',
+        completionPct: newProject.completionPct,
+        updateSummary: 'Your grid-connected solar installation schedule has been initiated with our engineering team.',
+        updatedBy: req.user?.fullName || req.user?.username || 'Operations Team'
+      }).catch((e) => console.warn('[Email] Project creation notification note:', e?.message));
+    }
+
     res.status(201).json({
       success: true,
       message: 'Solar installation project and customer user account created successfully',
@@ -1452,7 +1668,7 @@ router.delete('/projects/:id', authenticateToken, authorizeRole(['admin']), asyn
 });
 
 // PUT /api/workforce/projects/:id (Update progress or milestone)
-router.put('/projects/:id', authenticateToken, authorizeRole(['admin', 'manager', 'worker']), async (req, res) => {
+router.put('/projects/:id', authenticateToken, authorizeRole(['admin', 'manager', 'worker']), validateBody(solarProjectUpdateSchema), async (req, res) => {
   try {
     const proj = await db.findOne('solar_projects', { _id: req.params.id }) || await db.findOne('solar_projects', { projectId: req.params.id });
     if (!proj) return res.status(404).json({ message: 'Project not found' });
@@ -1466,6 +1682,94 @@ router.put('/projects/:id', authenticateToken, authorizeRole(['admin', 'manager'
     if (actualCompletionDate) updateData.actualCompletionDate = actualCompletionDate;
 
     const updated = await db.updateOne('solar_projects', { _id: proj._id }, updateData);
+
+    const prevMilestones = Array.isArray(proj.milestones) ? proj.milestones : [];
+    const nextMilestones = Array.isArray(updated?.milestones) ? updated.milestones : prevMilestones;
+    const prevDone = prevMilestones.filter((m) => m.status === 'Completed').length;
+    const nextDone = nextMilestones.filter((m) => m.status === 'Completed').length;
+    const totalMs = nextMilestones.length || 6;
+    const computedPct = Math.round((nextDone / totalMs) * 100);
+
+    trackBackendAnalytics({
+      event: 'installation_milestone_updated',
+      user: req.user,
+      req,
+      properties: {
+        portal_section: req.user.role === 'admin' ? 'owner_admin' : req.user.role,
+        completed_milestones: nextDone,
+        total_milestones: totalMs,
+        completion_pct: computedPct,
+        project_status: updated?.status || status || 'Installation Ongoing'
+      }
+    }).catch(() => {});
+
+    if (nextDone > prevDone) {
+      const completedIdx = nextMilestones.findIndex(
+        (m, idx) => m.status === 'Completed' && prevMilestones[idx]?.status !== 'Completed'
+      );
+      trackBackendAnalytics({
+        event: 'installation_milestone_completed',
+        user: req.user,
+        req,
+        properties: {
+          portal_section: req.user.role === 'admin' ? 'owner_admin' : req.user.role,
+          milestone_index: completedIdx >= 0 ? completedIdx + 1 : nextDone,
+          milestone_stage: nextMilestones[completedIdx]?.milestoneId || `M-${nextDone}`,
+          completed_milestones: nextDone,
+          total_milestones: totalMs,
+          completion_pct: computedPct
+        }
+      }).catch(() => {});
+    }
+
+    if ((updated?.status === 'Completed' || status === 'Completed') && proj.status !== 'Completed') {
+      trackBackendAnalytics({
+        event: 'installation_project_completed',
+        user: req.user,
+        req,
+        properties: {
+          portal_section: req.user.role === 'admin' ? 'owner_admin' : req.user.role,
+          capacity_kw: Number(updated?.capacityKWp || updated?.capacityKw || 3),
+          total_milestones: totalMs
+        }
+      }).catch(() => {});
+    }
+
+    try {
+      const custRecord = await db.findOne('customers', { customerId: proj.customerId });
+      const targetEmail = String(req.body?.customerEmail || custRecord?.email || '').trim().toLowerCase();
+      if (targetEmail && targetEmail.includes('@')) {
+        const newlyCompletedIdx = nextMilestones.findIndex(
+          (m, idx) => m.status === 'Completed' && prevMilestones[idx]?.status !== 'Completed'
+        );
+        const activeIdx = nextMilestones.findIndex((m) => m.status === 'In Progress');
+        const spotlightMs =
+          newlyCompletedIdx >= 0
+            ? nextMilestones[newlyCompletedIdx]
+            : activeIdx >= 0
+              ? nextMilestones[activeIdx]
+              : nextMilestones[Math.max(0, nextDone - 1)];
+
+        const effectivePct = Number(updated?.completionPct ?? completionPct ?? computedPct) || computedPct;
+        const isProjComplete = updated?.status === 'Completed' || status === 'Completed';
+
+        await sendInstallationUpdateEmail({
+          to: targetEmail,
+          customer: custRecord || { customerId: proj.customerId, fullName: proj.customerName, email: targetEmail },
+          project: updated || proj,
+          stageTitle: isProjComplete
+            ? 'Solar Installation Completed & Operational'
+            : (spotlightMs?.title || spotlightMs?.name || 'Installation Milestone Progress'),
+          milestoneStatus: isProjComplete ? 'Completed' : (spotlightMs?.status || updated?.status || 'Updated'),
+          completionPct: isProjComplete ? 100 : effectivePct,
+          updateSummary: notes || updated?.notes || '',
+          updatedBy: req.user?.fullName || req.user?.username || 'MRS SOLAR Field Team'
+        });
+      }
+    } catch (instEmailErr) {
+      console.warn('[Email] Installation milestone email note:', instEmailErr?.message);
+    }
+
     res.json({ success: true, message: 'Project updated', project: updated });
   } catch (err) {
     res.status(500).json({ message: 'Failed to update project' });
@@ -1505,9 +1809,16 @@ router.post('/leads/:id/assign', authenticateToken, authorizeRole(['admin', 'man
 // GET /api/workforce/reports/overview (Executive numbers for Owner & Manager)
 router.get('/reports/overview', authenticateToken, authorizeRole(['admin', 'manager']), async (req, res) => {
   try {
-    const employees = await db.find('employees');
+    const rawEmployees = await db.find('employees');
+    const employees = deduplicateEmployees(rawEmployees || []);
     const tasks = await db.find('tasks');
-    const targets = await db.find('targets');
+    const rawTargets = await db.find('targets');
+    const dedupTargetsMap = new Map();
+    for (const t of rawTargets || []) {
+      const k = t.targetId || t._id;
+      if (k && !dedupTargetsMap.has(k)) dedupTargetsMap.set(k, t);
+    }
+    const targets = Array.from(dedupTargetsMap.values());
     const projects = await db.find('solar_projects');
     const customers = await db.find('customers');
     const leads = await db.find('leads');
@@ -1528,7 +1839,7 @@ router.get('/reports/overview', authenticateToken, authorizeRole(['admin', 'mana
 
     const totalEmployees = relevantEmps.length;
     const totalManagers = relevantEmps.filter(e => e.role === 'manager').length;
-    const activeEmployees = relevantEmps.filter(e => e.status !== 'inactive').length;
+    const activeEmployees = relevantEmps.filter(e => e.status !== 'inactive' && e.status !== 'pending_activation').length;
     const inactiveEmployees = relevantEmps.filter(e => e.status === 'inactive').length;
 
     const pendingTasks = relevantTasks.filter(t => t.status === 'Assigned' || t.status === 'In Progress').length;
@@ -1566,7 +1877,29 @@ router.get('/reports/overview', authenticateToken, authorizeRole(['admin', 'mana
       completedInstallations,
       totalProjects: relevantProjects.length,
       totalCustomers: customers.length,
-      newEnquiries: leads.filter(l => (l.status || 'New') === 'New').length
+      newEnquiries: leads.filter(l => (l.status || 'New') === 'New').length,
+      workforce: {
+        totalEmployees,
+        totalManagers,
+        activeEmployees,
+        inactiveEmployees
+      },
+      tasks: {
+        inProgress: pendingTasks,
+        pendingApproval: reviewTasks,
+        completed: completedTasks,
+        overdue: overdueTasks
+      },
+      projects: {
+        ongoingInstallations,
+        completedInstallations,
+        totalProjects: relevantProjects.length
+      },
+      targets: {
+        totalTargetUnits,
+        approvedUnits: totalApprovedUnits,
+        monthlyAchievementPercentage: targetAchievementPct
+      }
     });
   } catch (err) {
     console.error('Workforce overview error:', err);
@@ -1577,9 +1910,15 @@ router.get('/reports/overview', authenticateToken, authorizeRole(['admin', 'mana
 // GET /api/workforce/reports/performance
 router.get('/reports/performance', authenticateToken, authorizeRole(['admin', 'manager']), async (req, res) => {
   try {
-    const employees = await db.find('employees');
+    const employees = deduplicateEmployees((await db.find('employees')) || []);
     const tasks = await db.find('tasks');
-    const targets = await db.find('targets');
+    const rawTargets = await db.find('targets');
+    const targetByKey = new Map();
+    for (const t of rawTargets || []) {
+      const k = t.targetId || t._id;
+      if (k && !targetByKey.has(k)) targetByKey.set(k, t);
+    }
+    const targets = Array.from(targetByKey.values());
 
     let relevantEmps = employees;
     if (req.user.role === 'manager') {
@@ -1599,7 +1938,10 @@ router.get('/reports/performance', authenticateToken, authorizeRole(['admin', 'm
         tgtDone += Number(t.approvedCount) || 0;
       });
 
-      const targetPct = tgtSum > 0 ? Math.min(100, Math.round((tgtDone / tgtSum) * 100)) : 0;
+      const targetPct = tgtSum > 0
+        ? Math.min(100, Math.round((tgtDone / tgtSum) * 100))
+        : (empTasks.length > 0 ? Math.min(100, Math.round((done / empTasks.length) * 100)) : 0);
+      const approvedUnitsOrTasks = tgtDone > 0 ? tgtDone : done;
 
       return {
         employeeId: emp.employeeId,
@@ -1609,8 +1951,10 @@ router.get('/reports/performance', authenticateToken, authorizeRole(['admin', 'm
         designation: emp.designation,
         totalTasks: empTasks.length,
         tasksCompleted: done,
+        approvedTasks: approvedUnitsOrTasks,
         tasksPending: pending,
         targetAchievementPct: targetPct,
+        achievementPercentage: targetPct,
         status: emp.status
       };
     });

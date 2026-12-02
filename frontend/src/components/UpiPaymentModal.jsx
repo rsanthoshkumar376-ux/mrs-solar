@@ -8,6 +8,8 @@ import {
 import api from '../utils/api.js';
 import { formatCurrency, formatDate } from '../utils/format.js';
 import { translations, getLanguage } from '../utils/translations.js';
+import { AnimatePresence } from 'framer-motion';
+import { SolarModalShell, SolarSuccessBadge } from './MotionPrimitives.jsx';
 
 export default function UpiPaymentModal({ 
   isOpen, 
@@ -45,21 +47,20 @@ export default function UpiPaymentModal({
     }
   }, [isOpen, customer]);
 
-  if (!isOpen || !emi) return null;
-
   const t = translations[lang] || translations.en;
+  const safeEmi = emi || {};
   const payeeVpa = activeUpi?.upiId || 'rsanthoshkumar376@oksbi';
   const payeeName = activeUpi?.payeeName || 'Mr Santhoshkumar R';
   const payeeMobile = activeUpi?.mobileNumber || '8072454996';
-  const referralDiscount = Number(emi.referralDiscountApplied) || 0;
-  const baseTotalNum = (Number(emi.emiAmount) || 0) + (Number(emi.lateFee) || 0);
-  const totalAmountNum = emi.netPayableAmount !== undefined ? Number(emi.netPayableAmount) : Math.max(0, baseTotalNum - referralDiscount);
+  const referralDiscount = Number(safeEmi.referralDiscountApplied) || 0;
+  const baseTotalNum = (Number(safeEmi.emiAmount) || 0) + (Number(safeEmi.lateFee) || 0);
+  const totalAmountNum = safeEmi.netPayableAmount !== undefined ? Number(safeEmi.netPayableAmount) : Math.max(0, baseTotalNum - referralDiscount);
   const formattedAmount = totalAmountNum.toFixed(2);
   const cleanCustId = (customer?.customerId || '').replace(/[^a-zA-Z0-9]/g, '');
-  const note = `EMI_${emi.emiNumber}_${cleanCustId}`;
+  const note = `EMI_${safeEmi.emiNumber || 1}_${cleanCustId}`;
 
   // Unique Transaction Reference (tr required by NPCI & Google Pay for session validation)
-  const tr = `MRS${emi.emiNumber}${Date.now()}`.substring(0, 30);
+  const tr = `MRS${safeEmi.emiNumber || 1}${Date.now()}`.substring(0, 30);
 
   // Standard UPI URI and targeted Android Intents
   const upiQuery = `pa=${payeeVpa}&pn=${encodeURIComponent(payeeName)}&tr=${tr}&am=${formattedAmount}&cu=INR&tn=${encodeURIComponent(note)}`;
@@ -150,11 +151,16 @@ export default function UpiPaymentModal({
     }
   };
 
-  if (!isOpen || typeof document === 'undefined') return null;
+  if (typeof document === 'undefined') return null;
 
   return createPortal(
-    <div className="fixed inset-0 z-[9999] flex items-center justify-center p-3 sm:p-4 bg-slate-900/75 backdrop-blur-sm animate-fade-in no-print overflow-y-auto">
-      <div className="bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-3xl w-full max-w-md overflow-hidden shadow-2xl animate-scale-up relative my-auto">
+    <SolarModalShell
+      isOpen={Boolean(isOpen && emi)}
+      onClose={onClose}
+      zIndexClass="z-[9999]"
+      backdropClassName="bg-[#0B132B]/75 backdrop-blur-sm no-print"
+      panelClassName="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-3xl w-full max-w-md overflow-hidden shadow-2xl relative my-auto"
+    >
         
         {/* CLOSE BUTTON */}
         <button
@@ -459,16 +465,17 @@ export default function UpiPaymentModal({
                 </div>
               )}
 
-              {utrSuccess && (
-                <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 text-xs flex items-center space-x-1.5 border border-emerald-200/60 dark:border-emerald-800/40">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span>
-                    {mode === 'admin'
-                      ? (lang === 'ta' ? 'கட்டணம் வெற்றிகரமாக பதிவு செய்யப்பட்டது!' : 'Payment verified and marked as Paid!')
-                      : (lang === 'ta' ? 'UTR பெறப்பட்டது! நிர்வாகி விரைவில் சரிபார்ப்பார்.' : 'Payment submitted successfully! Admin will verify.')}
-                  </span>
-                </div>
-              )}
+              <AnimatePresence>
+                {utrSuccess && (
+                  <SolarSuccessBadge
+                    message={
+                      mode === 'admin'
+                        ? (lang === 'ta' ? 'கட்டணம் வெற்றிகரமாக பதிவு செய்யப்பட்டது!' : 'Payment verified and marked as Paid!')
+                        : (lang === 'ta' ? 'UTR பெறப்பட்டது! நிர்வாகி விரைவில் சரிபார்ப்பார்.' : 'Payment submitted successfully! Admin will verify.')
+                    }
+                  />
+                )}
+              </AnimatePresence>
             </form>
           </div>
 
@@ -488,9 +495,7 @@ export default function UpiPaymentModal({
             {t.cancel || 'Close'}
           </button>
         </div>
-
-      </div>
-    </div>,
+    </SolarModalShell>,
     document.body
   );
 }

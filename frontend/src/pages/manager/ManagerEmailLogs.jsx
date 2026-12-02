@@ -19,6 +19,19 @@ export default function ManagerEmailLogs() {
   const [logs, setLogs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [filterRole, setFilterRole] = useState('all');
+  const [retryingId, setRetryingId] = useState('');
+
+  const handleRetry = async (logId) => {
+    try {
+      setRetryingId(logId);
+      await api.post(`/manager/email-notifications/${encodeURIComponent(logId)}/retry`);
+      await fetchLogs();
+    } catch (err) {
+      alert(err.response?.data?.message || 'Retry failed');
+    } finally {
+      setRetryingId('');
+    }
+  };
 
   const fetchLogs = async () => {
     try {
@@ -129,19 +142,36 @@ export default function ManagerEmailLogs() {
                       <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 uppercase">
                         {l.recipientRole || 'User'}
                       </span>
+                      {l.method && (
+                        <p className="text-[10px] text-slate-400 mt-1">
+                          {l.method}{l.fallbackUsed ? ' (Fallback)' : ''}
+                        </p>
+                      )}
                     </td>
 
                     <td className="px-5 py-3.5">
-                      {l.deliveryStatus === 'sent' ? (
+                      {['sent', 'delivered'].includes(String(l.deliveryStatus || '').toLowerCase()) ? (
                         <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-400 flex items-center space-x-1 w-max">
                           <CheckCircle2 className="w-3 h-3" />
-                          <span>Delivered</span>
+                          <span>{l.deliveryStatus === 'delivered' ? 'Delivered' : 'Sent'}</span>
                         </span>
                       ) : (
-                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-red-50 text-red-700 border border-red-200 dark:bg-red-950/60 dark:text-red-400 flex items-center space-x-1 w-max">
-                          <ShieldAlert className="w-3 h-3" />
-                          <span>Failed</span>
-                        </span>
+                        <div className="space-y-1">
+                          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-red-50 text-red-700 border border-red-200 dark:bg-red-950/60 dark:text-red-400 flex items-center space-x-1 w-max uppercase">
+                            <ShieldAlert className="w-3 h-3" />
+                            <span>{l.deliveryStatus || 'Failed'}</span>
+                          </span>
+                          {l.logId && (
+                            <button
+                              type="button"
+                              onClick={() => handleRetry(l.logId)}
+                              disabled={retryingId === l.logId}
+                              className="px-2 py-0.5 rounded bg-amber-500 hover:bg-amber-600 text-white font-bold text-[10px]"
+                            >
+                              {retryingId === l.logId ? 'Retrying...' : 'Retry Safe'}
+                            </button>
+                          )}
+                        </div>
                       )}
                     </td>
 

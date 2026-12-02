@@ -1,11 +1,14 @@
 import React, { useState, useEffect } from 'react';
+import { useTranslation } from 'react-i18next';
 import { 
   MessageCircle, Send, Users, CheckCircle2, Clock, 
   FileText, IndianRupee, Sparkles, Copy, Check, Sun, ShieldCheck, History
 } from 'lucide-react';
 import api from '../utils/api.js';
 
-export default function ManagerWhatsAppEngine({ isTa = false }) {
+export default function ManagerWhatsAppEngine({ isTa: isTaProp }) {
+  const { i18n } = useTranslation();
+  const isTa = typeof isTaProp === 'boolean' ? isTaProp : (i18n.resolvedLanguage || i18n.language || 'en').toLowerCase().startsWith('ta');
   const [customers, setCustomers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [selectedCustomerId, setSelectedCustomerId] = useState('');
