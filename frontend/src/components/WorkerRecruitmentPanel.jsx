@@ -558,10 +558,10 @@ export default function WorkerRecruitmentPanel() {
                 />
               )}
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setReviewApp(null)} className="px-3 py-1.5 rounded-xl bg-slate-100 font-bold">
+                <button type="button" onClick={() => setReviewApp(null)} className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-200 font-bold">
                   {t('cancel')}
                 </button>
-                <button type="submit" disabled={busy} className="px-4 py-1.5 rounded-xl bg-[#0B132B] text-[#FFB703] font-extrabold">
+                <button type="submit" disabled={busy} className="px-4 py-1.5 rounded-xl bg-[#FFB703] hover:bg-amber-400 text-[#0B132B] font-extrabold">
                   {t('save')}
                 </button>
               </div>
@@ -612,7 +612,7 @@ export default function WorkerRecruitmentPanel() {
                 className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
               />
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setOwnerModal(null)} className="px-3 py-1.5 rounded-xl bg-slate-100 font-bold">
+                <button type="button" onClick={() => setOwnerModal(null)} className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-200 font-bold">
                   {t('cancel')}
                 </button>
                 <button

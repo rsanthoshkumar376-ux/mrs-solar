@@ -726,7 +726,7 @@ export default function ManagerTeamPerformancePanel() {
                 <button
                   type="button"
                   onClick={() => setRejectModal(null)}
-                  className="px-3 py-1.5 rounded-xl bg-slate-100 text-xs font-bold"
+                  className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-200 text-xs font-bold"
                 >
                   {t('cancel')}
                 </button>
@@ -805,14 +805,14 @@ export default function ManagerTeamPerformancePanel() {
                 <button
                   type="button"
                   onClick={() => setAdjModalWorker(null)}
-                  className="px-3 py-1.5 rounded-xl bg-slate-100 font-bold"
+                  className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-200 font-bold"
                 >
                   {t('cancel')}
                 </button>
                 <button
                   type="submit"
                   disabled={actionLoading}
-                  className="px-4 py-1.5 rounded-xl bg-[#0B132B] text-[#FFB703] font-extrabold"
+                  className="px-4 py-1.5 rounded-xl bg-[#FFB703] hover:bg-amber-400 text-[#0B132B] font-extrabold"
                 >
                   {t('payrollPerf.submitProposalBtn')}
                 </button>

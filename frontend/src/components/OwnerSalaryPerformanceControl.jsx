@@ -255,6 +255,12 @@ export default function OwnerSalaryPerformanceControl() {
   const handleSubmitOwnerAdjOrCorrection = async (e) => {
     e.preventDefault();
     if (!adjTargetPayroll?.payrollId) return;
+    const minReasonLen = isPostLockMode ? 6 : 4;
+    const trimmedReason = adjForm.reason.trim();
+    if (trimmedReason.length < minReasonLen) {
+      setError(`Please enter a reason of at least ${minReasonLen} characters.`);
+      return;
+    }
     setBusy(true);
     setError('');
     setFeedback('');
@@ -267,7 +273,7 @@ export default function OwnerSalaryPerformanceControl() {
         adjustmentType: adjForm.adjustmentType,
         direction: adjForm.direction,
         amount: Number(adjForm.amount),
-        reason: adjForm.reason.trim(),
+        reason: trimmedReason,
         legalBasis: adjForm.legalBasis.trim() || undefined
       });
       setAdjTargetPayroll(null);
@@ -895,6 +901,7 @@ export default function OwnerSalaryPerformanceControl() {
                                           <button
                                             type="button"
                                             onClick={() => {
+                                              setError('');
                                               setAdjTargetPayroll(pay);
                                               setIsPostLockMode(false);
                                             }}
@@ -915,6 +922,7 @@ export default function OwnerSalaryPerformanceControl() {
                                         <button
                                           type="button"
                                           onClick={() => {
+                                            setError('');
                                             setAdjTargetPayroll(pay);
                                             setIsPostLockMode(true);
                                           }}
@@ -1469,18 +1477,23 @@ export default function OwnerSalaryPerformanceControl() {
       {/* Owner Adjustment / Post-Lock Correction Modal */}
       {adjTargetPayroll && (
         <SolarModalShell isOpen maxWidth="max-w-md" onClose={() => setAdjTargetPayroll(null)}>
-            <form onSubmit={handleSubmitOwnerAdjOrCorrection} className="p-5 space-y-3 text-xs">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+            <form onSubmit={handleSubmitOwnerAdjOrCorrection} className="p-5 space-y-3 text-xs text-slate-800 dark:text-slate-100">
+              <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
                 <h4 className="text-sm font-extrabold text-[#0B132B] dark:text-white">
                   {isPostLockMode ? t('payrollPerf.postLockCorrectBtn') : t('payrollPerf.adjustBtn')} — {adjTargetPayroll.employeeName}
                 </h4>
-                <button type="button" onClick={() => setAdjTargetPayroll(null)}>✕</button>
+                <button type="button" onClick={() => setAdjTargetPayroll(null)} className="text-slate-400 hover:text-slate-600 dark:hover:text-white">✕</button>
               </div>
+              {error && (
+                <div className="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 text-[11px] text-red-700 dark:text-red-300 font-semibold">
+                  {error}
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-2">
                 <select
                   value={adjForm.direction}
                   onChange={(e) => setAdjForm({ ...adjForm, direction: e.target.value })}
-                  className="p-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 font-bold"
+                  className="p-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 font-bold text-slate-900 dark:text-white"
                 >
                   <option value="addition">{t('payrollPerf.additionLabel')}</option>
                   <option value="deduction">{t('payrollPerf.legalDeductionLabel')}</option>
@@ -1488,7 +1501,7 @@ export default function OwnerSalaryPerformanceControl() {
                 <select
                   value={adjForm.adjustmentType}
                   onChange={(e) => setAdjForm({ ...adjForm, adjustmentType: e.target.value })}
-                  className="p-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 font-bold"
+                  className="p-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 font-bold text-slate-900 dark:text-white"
                 >
                   <option value="incentive">Incentive</option>
                   <option value="allowance">Allowance</option>
@@ -1505,29 +1518,34 @@ export default function OwnerSalaryPerformanceControl() {
                 value={adjForm.amount}
                 onChange={(e) => setAdjForm({ ...adjForm, amount: e.target.value })}
                 placeholder="Amount (₹)"
-                className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 font-bold"
+                className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 font-bold text-slate-900 dark:text-white"
               />
-              <textarea
-                rows={2}
-                required
-                minLength={6}
-                value={adjForm.reason}
-                onChange={(e) => setAdjForm({ ...adjForm, reason: e.target.value })}
-                placeholder={t('payrollPerf.adjustmentReasonPlaceholder')}
-                className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
-              />
+              <div>
+                <label className="block text-[11px] font-bold mb-1 text-slate-600 dark:text-slate-300">
+                  Reason * (minimum {isPostLockMode ? 6 : 4} characters)
+                </label>
+                <textarea
+                  rows={2}
+                  required
+                  minLength={isPostLockMode ? 6 : 4}
+                  value={adjForm.reason}
+                  onChange={(e) => setAdjForm({ ...adjForm, reason: e.target.value })}
+                  placeholder={t('payrollPerf.adjustmentReasonPlaceholder')}
+                  className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white placeholder-slate-400"
+                />
+              </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setAdjTargetPayroll(null)}
-                  className="px-3 py-1.5 rounded-xl bg-slate-100 font-bold"
+                  className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-200 font-bold"
                 >
                   {t('cancel')}
                 </button>
                 <button
                   type="submit"
                   disabled={busy}
-                  className="px-4 py-1.5 rounded-xl bg-[#0B132B] text-[#FFB703] font-extrabold"
+                  className="px-4 py-2 rounded-xl bg-[#FFB703] hover:bg-amber-400 text-[#0B132B] font-extrabold shadow-sm"
                 >
                   {isPostLockMode ? t('payrollPerf.applyCorrectionBtn') : t('payrollPerf.saveAdjustmentBtn')}
                 </button>
@@ -1539,7 +1557,7 @@ export default function OwnerSalaryPerformanceControl() {
         {/* Owner Direct Edit Salary Amount Modal */}
         {editAmountModal && (
           <SolarModalShell isOpen maxWidth="max-w-md" onClose={() => setEditAmountModal(null)}>
-            <form onSubmit={(e) => handleSaveEditedAmount(e, { resetToFormula: false })} className="p-5 space-y-3 text-xs">
+            <form onSubmit={(e) => handleSaveEditedAmount(e, { resetToFormula: false })} className="p-5 space-y-3 text-xs text-slate-800 dark:text-slate-100">
               <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
                 <div>
                   <h4 className="text-sm font-extrabold text-[#0B132B] dark:text-white">
@@ -1549,8 +1567,13 @@ export default function OwnerSalaryPerformanceControl() {
                     {editAmountModal.employee.employeeId} • {editAmountModal.employee.role?.toUpperCase()} • {month}
                   </p>
                 </div>
-                <button type="button" onClick={() => setEditAmountModal(null)}>✕</button>
+                <button type="button" onClick={() => setEditAmountModal(null)} className="text-slate-400 hover:text-slate-600 dark:hover:text-white">✕</button>
               </div>
+              {error && (
+                <div className="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 text-[11px] text-red-700 dark:text-red-300 font-semibold">
+                  {error}
+                </div>
+              )}
 
               <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between">
                 <div>
@@ -1623,14 +1646,14 @@ export default function OwnerSalaryPerformanceControl() {
                   <button
                     type="button"
                     onClick={() => setEditAmountModal(null)}
-                    className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 font-bold"
+                    className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-200 font-bold"
                   >
                     {t('cancel')}
                   </button>
                   <button
                     type="submit"
                     disabled={busy}
-                    className="px-4 py-1.5 rounded-xl bg-[#0B132B] text-[#FFB703] font-extrabold"
+                    className="px-4 py-2 rounded-xl bg-[#FFB703] hover:bg-amber-400 text-[#0B132B] font-extrabold shadow-sm"
                   >
                     {t('payrollPerf.saveAmountBtn')}
                   </button>
@@ -1643,7 +1666,7 @@ export default function OwnerSalaryPerformanceControl() {
         {/* Owner Single-Employee Pay Now & UPI Verification Modal */}
         {payWorkerModal && (
           <SolarModalShell isOpen maxWidth="max-w-md" onClose={() => setPayWorkerModal(null)}>
-            <form onSubmit={handleConfirmPaySingleEmployee} className="p-5 space-y-3 text-xs">
+            <form onSubmit={handleConfirmPaySingleEmployee} className="p-5 space-y-3 text-xs text-slate-800 dark:text-slate-100">
               <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
                 <div>
                   <h4 className="text-sm font-extrabold text-[#0B132B] dark:text-white flex items-center gap-1.5">
@@ -1654,8 +1677,13 @@ export default function OwnerSalaryPerformanceControl() {
                     {payWorkerModal.employee.employeeId} • {month} • Balance: {formatCurrency(data?.companyBalance?.availableBalance || 0)}
                   </p>
                 </div>
-                <button type="button" onClick={() => setPayWorkerModal(null)}>✕</button>
+                <button type="button" onClick={() => setPayWorkerModal(null)} className="text-slate-400 hover:text-slate-600 dark:hover:text-white">✕</button>
               </div>
+              {error && (
+                <div className="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 text-[11px] text-red-700 dark:text-red-300 font-semibold">
+                  {error}
+                </div>
+              )}
 
               <div>
                 <label className="block font-bold mb-1 text-[#0B132B] dark:text-slate-200">
@@ -1736,7 +1764,7 @@ export default function OwnerSalaryPerformanceControl() {
                 <button
                   type="button"
                   onClick={() => setPayWorkerModal(null)}
-                  className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 font-bold"
+                  className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-200 font-bold"
                 >
                   {t('cancel')}
                 </button>
