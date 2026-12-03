@@ -289,44 +289,21 @@ async function main() {
     // Verify DB connectivity cleanly
     await db.findOne('customers', { customerId: 'SOL-1001' });
 
-    await runCheck('9. POST /api/auth/login rejects missing token, accepts verified token, rejects token reuse', async () => {
-      clearUsedTokenCache();
-
-      const missingRes = await httpRequest(baseUrl, 'POST', '/api/auth/login', {
-        body: { usernameOrCustomerId: 'MRSassociates', password: '2332' }
-      });
-      assert.strictEqual(missingRes.status, 400);
-      assert.strictEqual(missingRes.data.code, 'TURNSTILE_MISSING_TOKEN');
-
-      const loginToken = `live_test_login_${Date.now()}_1`;
+    await runCheck('9. POST /api/auth/login issues Admin & Customer JWTs without requiring Turnstile widget', async () => {
       const okRes = await httpRequest(baseUrl, 'POST', '/api/auth/login', {
         body: {
           usernameOrCustomerId: 'MRSassociates',
-          password: '2332',
-          turnstileToken: loginToken
+          password: '2332'
         }
       });
       assert.strictEqual(okRes.status, 200);
       assert.ok(okRes.data.token, 'Admin JWT should be issued');
       adminJwt = okRes.data.token;
 
-      // Reuse exact same loginToken -> blocked!
-      const reuseRes = await httpRequest(baseUrl, 'POST', '/api/auth/login', {
-        body: {
-          usernameOrCustomerId: 'MRSassociates',
-          password: '2332',
-          turnstileToken: loginToken
-        }
-      });
-      assert.strictEqual(reuseRes.status, 403);
-      assert.strictEqual(reuseRes.data.code, 'TURNSTILE_TOKEN_REUSED');
-
-      // Also verify customer login works normally with fresh token
       const custRes = await httpRequest(baseUrl, 'POST', '/api/auth/login', {
         body: {
           usernameOrCustomerId: 'deepi',
-          password: '08072454996',
-          turnstileToken: `live_test_cust_${Date.now()}_2`
+          password: '08072454996'
         }
       });
       assert.strictEqual(custRes.status, 200);

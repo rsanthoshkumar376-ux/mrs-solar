@@ -4,7 +4,6 @@ import { useTranslation } from 'react-i18next';
 import { AnimatePresence } from 'framer-motion';
 import { useAuth } from '../context/AuthContext.jsx';
 import LanguageSelector from '../components/LanguageSelector.jsx';
-import TurnstileWidget from '../components/TurnstileWidget.jsx';
 import { Sun, Moon, Lock, User, ShieldAlert, Eye, EyeOff, Languages, Sparkles, ShieldCheck, ArrowRight, Zap, Gift, Users, Briefcase } from 'lucide-react';
 import InstallAppBanner from '../components/InstallAppBanner.jsx';
 import { AppUpdateModalButton } from '../components/AppUpdateModal.jsx';
@@ -52,8 +51,6 @@ export default function Login() {
 
   const { login, user } = useAuth();
   const navigate = useNavigate();
-  const [turnstileToken, setTurnstileToken] = useState('');
-  const [turnstileReset, setTurnstileReset] = useState(0);
 
   const redirectByRole = (role) => {
     if (role === 'admin') navigate('/admin');
@@ -81,11 +78,6 @@ export default function Login() {
   }, [darkMode]);
 
   const handleDemoLogin = async (role) => {
-    if (!turnstileToken) {
-      setError(i18t('validation.turnstileRequiredDemo'));
-      return;
-    }
-
     setError('');
     setDemoLoadingRole(role);
     setLoading(true);
@@ -112,7 +104,7 @@ export default function Login() {
     setPassword(demoPass);
 
     try {
-      const loggedUser = await login(demoUser, demoPass, turnstileToken);
+      const loggedUser = await login(demoUser, demoPass);
       redirectByRole(loggedUser.role);
     } catch (err) {
       console.error('Demo login failed:', err);
@@ -122,8 +114,6 @@ export default function Login() {
           `Demo login failed (fallback pass hint: ${altPass}). Please try again.`
       );
     } finally {
-      setTurnstileToken('');
-      setTurnstileReset((prev) => prev + 1);
       setLoading(false);
       setDemoLoadingRole(null);
     }
@@ -135,16 +125,12 @@ export default function Login() {
       setError(i18t('validation.fillAllFields'));
       return;
     }
-    if (!turnstileToken) {
-      setError(i18t('validation.turnstileRequiredLogin'));
-      return;
-    }
 
     setError('');
     setLoading(true);
 
     try {
-      const loggedUser = await login(username, password, turnstileToken);
+      const loggedUser = await login(username, password);
       redirectByRole(loggedUser.role);
     } catch (err) {
       console.error(err);
@@ -158,8 +144,6 @@ export default function Login() {
         );
       }
     } finally {
-      setTurnstileToken('');
-      setTurnstileReset((prev) => prev + 1);
       setLoading(false);
     }
   };
@@ -494,21 +478,9 @@ export default function Login() {
               </div>
             </div>
 
-            <div className="pt-1">
-              <TurnstileWidget
-                appearance="always"
-                theme="dark"
-                action="login"
-                resetTrigger={turnstileReset}
-                onVerify={(tok) => setTurnstileToken(tok)}
-                onExpire={() => setTurnstileToken('')}
-                onError={(msg) => setError(msg || 'Security verification failed. Please retry.')}
-              />
-            </div>
-
             <button
               type="submit"
-              disabled={loading || !turnstileToken}
+              disabled={loading}
               className={`w-full py-3.5 text-white font-bold rounded-xl transition-all shadow-lg outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-slate-900 text-xs sm:text-sm active:scale-[0.99] disabled:opacity-50 ${
                 isAdminDetected
                   ? 'bg-purple-600 hover:bg-purple-500 focus:ring-purple-400 shadow-purple-500/25 hover:shadow-purple-500/40'

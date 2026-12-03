@@ -17,7 +17,7 @@ const JWT_SECRET = process.env.JWT_SECRET || 'mrs_solari_secret_key_13579';
 import { verifyTurnstile } from '../middleware/turnstile.js';
 import { captureBackendException, trackFailedLoginAttempt } from '../instrument.js';
 
-router.post('/login', verifyTurnstile, async (req, res) => {
+router.post('/login', async (req, res) => {
   const usernameOrCustomerId = req.body.usernameOrCustomerId || req.body.username || req.body.customerId;
   const password = req.body.password;
 
