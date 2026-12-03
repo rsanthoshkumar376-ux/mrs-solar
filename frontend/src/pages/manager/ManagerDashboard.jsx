@@ -634,7 +634,12 @@ export default function ManagerDashboard() {
           <span className="text-[10px] text-amber-600 dark:text-amber-400 font-semibold">{isTa ? 'புதிய கோரிக்கைகள்' : 'New Escalations'}</span>
         </SolarKpiCard>
 
-        <SolarKpiCard index={1} className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+        <SolarKpiCard
+          index={1}
+          interactive
+          onClick={() => handleTabClick('workers')}
+          className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm cursor-pointer hover:shadow-md transition-shadow"
+        >
           <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 mb-2">
             <span className="text-xs font-semibold">{isTa ? 'குழு உறுப்பினர்கள்' : 'Team Members'}</span>
             <Users className="w-4 h-4 text-teal-500" />
@@ -643,7 +648,12 @@ export default function ManagerDashboard() {
           <span className="text-[10px] text-teal-600 dark:text-teal-400 font-semibold">{isTa ? 'களப்பணியாளர்கள்' : 'Supervised Workers'}</span>
         </SolarKpiCard>
 
-        <SolarKpiCard index={2} className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+        <SolarKpiCard
+          index={2}
+          interactive
+          onClick={() => handleTabClick('approvals')}
+          className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm cursor-pointer hover:shadow-md transition-shadow"
+        >
           <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 mb-2">
             <span className="text-xs font-semibold">{isTa ? 'அனுமதி நிலுவை' : 'Pending Approvals'}</span>
             <AlertCircle className="w-4 h-4 text-amber-500" />
@@ -670,7 +680,12 @@ export default function ManagerDashboard() {
           <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold">{isTa ? 'அனுமதிக்கப்பட்டது' : 'Approved Work'}</span>
         </SolarKpiCard>
 
-        <SolarKpiCard index={5} className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+        <SolarKpiCard
+          index={5}
+          interactive
+          onClick={() => handleTabClick('leads')}
+          className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm cursor-pointer hover:shadow-md transition-shadow"
+        >
           <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 mb-2">
             <span className="text-xs font-semibold">{isTa ? 'விசாரணைகள்' : 'Assigned Leads'}</span>
             <Building className="w-4 h-4 text-purple-500" />
@@ -678,57 +693,6 @@ export default function ManagerDashboard() {
           <p className="text-2xl font-black text-purple-600 dark:text-purple-400">{leads.length}</p>
           <span className="text-[10px] text-purple-600 dark:text-purple-400 font-semibold">{isTa ? 'முன்னேற்றம்' : 'Pipeline'}</span>
         </SolarKpiCard>
-      </div>
-
-      {/* PORTAL TABS */}
-      <div className="flex items-center space-x-1 sm:space-x-2 border-b border-slate-200 dark:border-slate-800 overflow-x-auto pb-1 scrollbar-none">
-        {[
-          { id: 'dashboard', label: i18t('manager.tabDashboard'), icon: BarChart3 },
-          { id: 'map', label: i18t('manager.tabMap'), icon: MapPin },
-          { id: 'customers', label: i18t('manager.tabCustomers'), icon: Users, badge: managerStats.summary?.totalCustomers },
-          { id: 'workers', label: i18t('manager.tabWorkers'), icon: Briefcase, badge: managerStats.summary?.totalWorkers },
-          { id: 'accounts', label: i18t('manager.tabAccounts'), icon: KeyRound, badge: managerStats.summary?.pendingAccountActivations },
-          { id: 'support', label: i18t('manager.tabSupport'), icon: Headphones, badge: openSupportCount, isHighlight: true },
-          { id: 'whatsapp', label: i18t('manager.tabWhatsapp'), icon: MessageCircle },
-          { id: 'inventory', label: i18t('manager.tabInventory'), icon: Boxes },
-          { id: 'approvals', label: i18t('manager.tabApprovals'), icon: FileCheck, badge: pendingApprovals.length },
-          { id: 'referrals', label: isTa ? 'பரிந்துரை அனுமதிகள்' : 'Referral Approvals', icon: Gift, badge: referrals.filter(r => r.status === 'pending_approval').length, isHighlight: referrals.some(r => r.status === 'pending_approval') },
-          { id: 'assign', label: i18t('manager.tabTasks'), icon: PlusCircle },
-          { id: 'targets', label: i18t('payrollPerf.managerTabLabel'), icon: Target, badge: targets.length },
-          { id: 'recruitment', label: i18t('recruitment.dashboardTitle'), icon: Briefcase },
-          { id: 'attendance', label: isTa ? 'வருகை & விடுப்புகள்' : 'Attendance & Leaves', icon: Calendar, badge: leaves.filter(l => l.status === 'Pending').length },
-          { id: 'emails', label: i18t('manager.tabEmails'), icon: Mail },
-          { id: 'reports', label: i18t('manager.tabReports'), icon: BarChart3 },
-          { id: 'activity', label: i18t('manager.tabActivity'), icon: History }
-        ].map((tab) => {
-          const Icon = tab.icon;
-          const isActive = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              onClick={() => handleTabClick(tab.id)}
-              className={`flex items-center space-x-2 px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap ${
-                isActive
-                  ? tab.isHighlight 
-                    ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700 shadow-sm'
-                    : 'bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800 shadow-sm'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/50'
-              }`}
-            >
-              <Icon className="w-4 h-4" />
-              <span>{tab.label}</span>
-              {tab.badge !== undefined && tab.badge > 0 && (
-                <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
-                  tab.isHighlight 
-                    ? 'bg-amber-500 text-white animate-pulse' 
-                    : isActive ? 'bg-teal-600 text-white' : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300'
-                }`}>
-                  {tab.badge}
-                </span>
-              )}
-            </button>
-          );
-        })}
       </div>
 
       {/* ========================================================================= */}
@@ -1908,7 +1872,7 @@ export default function ManagerDashboard() {
       )}
 
       {/* TAB 2: ASSIGN TASK FORM */}
-      {activeTab === 'assign' && (
+      {(activeTab === 'assign' || activeTab === 'tasks') && (
         <div className="max-w-2xl mx-auto bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-lg">
           <div className="flex items-center space-x-2.5 pb-4 border-b border-slate-200 dark:border-slate-800 mb-5">
             <PlusCircle className="w-5 h-5 text-teal-600 dark:text-teal-400" />

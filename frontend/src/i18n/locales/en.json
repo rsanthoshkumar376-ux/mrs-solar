@@ -807,7 +807,8 @@
     "voiceListening": "Listening... Speak now",
     "toggleTheme": "Toggle theme",
     "salaryPerformance": "Salary & Performance",
-    "workerRecruitment": "Worker Recruitment"
+    "workerRecruitment": "Worker Recruitment",
+    "referralApprovals": "Referral Approvals"
   },
   "notifications": {
     "title": "Notifications",
