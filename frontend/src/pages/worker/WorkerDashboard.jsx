@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useNavigate, useLocation } from 'react-router-dom';
+import { useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '../../context/AuthContext.jsx';
 import api from '../../utils/api.js';
@@ -23,7 +23,6 @@ const WorkerPerformancePayrollPanel = React.lazy(() => import('../../components/
 
 export default function WorkerDashboard() {
   const { user } = useAuth();
-  const navigate = useNavigate();
   const location = useLocation();
   const { t: i18t, i18n } = useTranslation();
   const lang = (i18n.resolvedLanguage || i18n.language || 'en').toLowerCase().startsWith('ta') ? 'ta' : 'en';
@@ -32,7 +31,7 @@ export default function WorkerDashboard() {
   const t = translations[lang] || translations.en;
   const isTa = lang === 'ta';
 
-  // Synchronize active tab with URL path
+  // Synchronize active view with URL path (sidebar / bottom nav)
   const getTabFromPath = () => {
     if (location.pathname.includes('/targets')) return 'targets';
     if (location.pathname.includes('/attendance')) return 'attendance';
@@ -45,18 +44,6 @@ export default function WorkerDashboard() {
   useEffect(() => {
     setActiveTab(getTabFromPath());
   }, [location.pathname]);
-
-  const handleTabClick = (tabId) => {
-    setActiveTab(tabId);
-    trackEvent('worker_tab_switched', {
-      portal_section: 'worker',
-      tab: tabId
-    });
-    if (tabId === 'tasks') navigate('/worker/tasks');
-    else if (tabId === 'targets') navigate('/worker/targets');
-    else if (tabId === 'attendance') navigate('/worker/attendance');
-    else if (tabId === 'leads') navigate('/worker/leads');
-  };
   
   // Data state
   const [tasks, setTasks] = useState([]);
@@ -516,40 +503,6 @@ export default function WorkerDashboard() {
           </div>
         </div>
       )}
-
-      {/* PORTAL TABS */}
-      <div className="flex items-center space-x-1 sm:space-x-2 border-b border-slate-200 dark:border-slate-800 overflow-x-auto pb-1 scrollbar-none">
-        {[
-          { id: 'tasks', label: i18t('worker.tabTasks'), icon: Clock, badge: tasks.length },
-          { id: 'targets', label: i18t('payrollPerf.workerTabLabel'), icon: Target, badge: `${targetPct}%` },
-          { id: 'attendance', label: i18t('worker.tabAttendance'), icon: Calendar },
-          { id: 'leads', label: i18t('worker.tabVisits'), icon: MapPin, badge: assignedLeads.length }
-        ].map((tab) => {
-          const Icon = tab.icon;
-          const isActive = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              onClick={() => handleTabClick(tab.id)}
-              className={`flex items-center space-x-2 px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap ${
-                isActive
-                  ? 'bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800 shadow-sm'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/50'
-              }`}
-            >
-              <Icon className="w-4 h-4" />
-              <span>{tab.label}</span>
-              {tab.badge !== undefined && (
-                <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
-                  isActive ? 'bg-teal-600 text-white' : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300'
-                }`}>
-                  {tab.badge}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
 
       {/* TAB 1: MY TASKS */}
       {activeTab === 'tasks' && (
