@@ -345,10 +345,22 @@ export default function Layout({ children }) {
           {links.map((link) => {
             const Icon = link.icon;
             const currentFull = location.pathname + location.search;
-            const isActive = link.path === currentFull || 
-              location.pathname === link.path || 
-              (link.path === '/admin/settings' && location.pathname.startsWith('/admin/settings')) ||
-              (link.path === '/manager' && (currentFull === '/manager' || currentFull === '/manager?tab=dashboard'));
+            const currentWithHash = currentFull + (location.hash || '');
+            const currentTab = new URLSearchParams(location.search).get('tab');
+            const isActive =
+              (link.path.includes('#') && currentWithHash === link.path) ||
+              (link.path.includes('?') && currentFull === link.path) ||
+              (!link.path.includes('?') &&
+                !link.path.includes('#') &&
+                (link.path === '/manager'
+                  ? location.pathname === '/manager' && (!currentTab || currentTab === 'dashboard')
+                  : link.path === '/admin'
+                    ? location.pathname === '/admin' && location.hash !== '#support-monitoring'
+                    : link.path === '/admin/settings'
+                      ? location.pathname.startsWith('/admin/settings')
+                      : link.path === '/worker/tasks'
+                        ? location.pathname === '/worker' || location.pathname === '/worker/tasks'
+                        : location.pathname === link.path));
             return (
               <motion.div
                 key={link.path}
@@ -699,7 +711,15 @@ export default function Layout({ children }) {
               </button>
             );
           }
-          const isActive = location.pathname === link.path || (link.path === '/admin/settings' && location.pathname.startsWith('/admin/settings'));
+          const currentTab = new URLSearchParams(location.search).get('tab');
+          const isActive =
+            (link.path === '/manager'
+              ? location.pathname === '/manager' && (!currentTab || currentTab === 'dashboard')
+              : link.path === '/admin'
+                ? location.pathname === '/admin' && location.hash !== '#support-monitoring'
+                : link.path === '/admin/settings'
+                  ? location.pathname.startsWith('/admin/settings')
+                  : location.pathname === link.path);
           return (
             <Link
               key={link.path}
