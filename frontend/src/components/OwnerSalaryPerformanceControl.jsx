@@ -28,7 +28,6 @@ import {
   SolarLoadingState,
   SolarModalShell
 } from './MotionPrimitives.jsx';
-import { AnimatePresence } from 'framer-motion';
 
 function getCurrentMonthStr() {
   const now = new Date();
@@ -1296,9 +1295,8 @@ export default function OwnerSalaryPerformanceControl() {
       )}
 
       {/* Owner Adjustment / Post-Lock Correction Modal */}
-      <AnimatePresence>
-        {adjTargetPayroll && (
-          <SolarModalShell maxWidth="max-w-md" onClose={() => setAdjTargetPayroll(null)}>
+      {adjTargetPayroll && (
+        <SolarModalShell isOpen maxWidth="max-w-md" onClose={() => setAdjTargetPayroll(null)}>
             <form onSubmit={handleSubmitOwnerAdjOrCorrection} className="p-5 space-y-3 text-xs">
               <div className="flex items-center justify-between border-b border-slate-100 pb-2">
                 <h4 className="text-sm font-extrabold text-[#0B132B] dark:text-white">
@@ -1368,7 +1366,7 @@ export default function OwnerSalaryPerformanceControl() {
 
         {/* Owner Direct Edit Salary Amount Modal */}
         {editAmountModal && (
-          <SolarModalShell maxWidth="max-w-md" onClose={() => setEditAmountModal(null)}>
+          <SolarModalShell isOpen maxWidth="max-w-md" onClose={() => setEditAmountModal(null)}>
             <form onSubmit={(e) => handleSaveEditedAmount(e, { resetToFormula: false })} className="p-5 space-y-3 text-xs">
               <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
                 <div>
@@ -1472,7 +1470,7 @@ export default function OwnerSalaryPerformanceControl() {
 
         {/* Owner Single-Employee Pay Now & UPI Verification Modal */}
         {payWorkerModal && (
-          <SolarModalShell maxWidth="max-w-md" onClose={() => setPayWorkerModal(null)}>
+          <SolarModalShell isOpen maxWidth="max-w-md" onClose={() => setPayWorkerModal(null)}>
             <form onSubmit={handleConfirmPaySingleEmployee} className="p-5 space-y-3 text-xs">
               <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
                 <div>
@@ -1594,7 +1592,6 @@ export default function OwnerSalaryPerformanceControl() {
             </form>
           </SolarModalShell>
         )}
-      </AnimatePresence>
     </div>
   );
 }

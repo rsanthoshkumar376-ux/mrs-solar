@@ -200,14 +200,20 @@ export function SolarNotificationItem({ index = 0, onClick, className = '', titl
  * Accessible Framer Motion Modal shell with crisp backdrop blur fade + panel scale/lift.
  */
 export function SolarModalShell({
-  isOpen,
+  isOpen = true,
   onClose,
+  maxWidth = '',
   panelClassName = '',
   backdropClassName = 'bg-slate-950/75 backdrop-blur-md',
   zIndexClass = 'z-50',
   children
 }) {
   const { prefersReduced, isMobile, overlayDuration, ease } = useSolarMotion();
+  const resolvedPanelClassName =
+    panelClassName ||
+    (maxWidth
+      ? `w-full ${maxWidth} bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl overflow-y-auto max-h-[90vh] my-auto`
+      : '');
 
   useEffect(() => {
     if (!isOpen || !onClose) return undefined;
@@ -247,7 +253,7 @@ export function SolarModalShell({
                 : { opacity: 0, y: 6, scale: 0.97 }
             }
             transition={{ duration: overlayDuration, ease }}
-            className={panelClassName}
+            className={resolvedPanelClassName}
           >
             {children}
           </motion.div>

@@ -802,6 +802,21 @@ async function main() {
       assert.strictEqual(ownerUi.result.value.textOk, true, 'Owner Automated Payroll heading & button must render');
       assert.strictEqual(ownerUi.result.value.hasRowActionBtns, true, 'Owner rows must render Edit Amount and Pay Now buttons');
       assert.strictEqual(ownerUi.result.value.overflowOk, true, 'Mobile 390px must have zero horizontal overflow');
+
+      // Click Edit Amount & verify SolarModalShell renders a live dialog
+      await psend('Runtime.evaluate', {
+        expression: `(() => {
+          const btn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent.includes('Edit Amount'));
+          if (btn) btn.click();
+        })()`,
+        returnByValue: true
+      });
+      assert.ok(await waitForSelector('[data-testid="solar-modal-shell"]'), 'Edit Amount modal dialog must actually open on click');
+      const modalCheck = await psend('Runtime.evaluate', {
+        expression: `document.querySelector('[role="dialog"]')?.innerText?.includes('Change Salary Amount') || false`,
+        returnByValue: true
+      });
+      assert.strictEqual(modalCheck.result.value, true, 'Edit Amount modal content must render inside dialog');
       assert.strictEqual(runtimeExceptions.length, 0, `Zero JS runtime errors expected, got: ${JSON.stringify(runtimeExceptions)}`);
     });
 
