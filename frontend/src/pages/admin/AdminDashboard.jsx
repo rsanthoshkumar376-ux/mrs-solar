@@ -499,7 +499,7 @@ export default function AdminDashboard() {
         </SolarKpiCard>
 
         {/* STAT 3: Loan Volume */}
-        <SolarKpiCard index={2} className="glass-premium rounded-2xl sm:rounded-3xl p-4 sm:p-5 shadow-sm flex items-center space-x-3.5 border-l-4 border-l-[#0B132B] dark:border-l-indigo-500">
+        <SolarKpiCard index={2} className="glass-premium rounded-2xl sm:rounded-3xl p-4 sm:p-5 shadow-sm flex items-center space-x-3.5">
           <div className="p-3 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 rounded-2xl">
             <DollarSign className="w-6 h-6" />
           </div>
