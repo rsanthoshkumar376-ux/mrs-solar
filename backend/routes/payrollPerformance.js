@@ -55,8 +55,17 @@ import {
   verifyPayoutWebhookSignature,
   verifyUpiBeneficiary
 } from '../utils/payoutProvider.js';
+import {
+  encryptUpiVpa as _encryptUpiVpa,
+  maskUpiVpa as _maskUpiVpa
+} from '../utils/payoutProvider.js';
+import {
+  ownerEditEmployeeSalarySchema,
+  ownerEmployeePayNowSchema
+} from '../schemas/payrollSchemas.js';
 
 const router = express.Router();
+const round2Local = (val) => Math.round((Number(val) || 0) * 100) / 100;
 
 function resolveQueryMonth(raw) {
   const s = String(raw || '').trim();
@@ -93,7 +102,7 @@ async function writePayrollAudit({
     .catch((err) => console.warn('[PayrollAudit] Failed to record audit log:', err?.message));
 }
 
-async function recomputeSinglePayrollFromAdjustments({ payroll, month, actor }) {
+async function recomputeSinglePayrollFromAdjustments({ payroll, month, actor, resetOverride = false }) {
   const [structures, employees, targets, leaves, attendance, adjustments] = await Promise.all([
     ensureDefaultSalaryStructures(),
     db.find('employees'),
@@ -129,6 +138,14 @@ async function recomputeSinglePayrollFromAdjustments({ payroll, month, actor }) 
     adjustments: adjustments || []
   });
 
+  const hasDelta =
+    !resetOverride &&
+    payroll.ownerAdjustmentDelta !== null &&
+    payroll.ownerAdjustmentDelta !== undefined;
+  const resolvedFinalPayable = hasDelta
+    ? Math.max(0, round2Local(breakdown.finalPayableSalary + Number(payroll.ownerAdjustmentDelta)))
+    : breakdown.finalPayableSalary;
+
   const updated = await db.updateOne(
     'payroll_records',
     { _id: payroll._id },
@@ -144,7 +161,17 @@ async function recomputeSinglePayrollFromAdjustments({ payroll, month, actor }) 
       grossPayableBeforeDeductions: breakdown.grossPayableBeforeDeductions,
       legalMinimumFloor: breakdown.legalMinimumFloor,
       wageFloorApplied: breakdown.wageFloorApplied,
-      finalPayableSalary: breakdown.finalPayableSalary,
+      formulaComputedSalary: breakdown.finalPayableSalary,
+      ownerAdjustmentDelta: hasDelta ? round2Local(Number(payroll.ownerAdjustmentDelta)) : null,
+      ownerAmountOverride: hasDelta ? resolvedFinalPayable : null,
+      ...(resetOverride
+        ? {
+            ownerOverrideReason: null,
+            ownerOverrideAt: null,
+            ownerOverrideBy: null
+          }
+        : {}),
+      finalPayableSalary: resolvedFinalPayable,
       pendingAdjustmentsCount: breakdown.pendingAdjustmentsCount,
       calculationFormula: breakdown.calculationFormula,
       complianceNote: breakdown.complianceNote,
@@ -153,6 +180,281 @@ async function recomputeSinglePayrollFromAdjustments({ payroll, month, actor }) 
     }
   );
   return updated;
+}
+
+async function applyOwnerSalaryAmountEdit({
+  employeeId,
+  month,
+  newAmount,
+  reason = '',
+  updateBaseStructure = false,
+  resetToFormula = false,
+  actor = {}
+}) {
+  const emp = await db.findOne('employees', { employeeId });
+  if (!emp) {
+    const err = new Error('Employee not found');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  let payroll = await db.findOne('payroll_records', { month, employeeId });
+  if (!payroll) {
+    await generateMonthlyPerformanceAndDraftPayroll({
+      month,
+      employeeIds: [employeeId],
+      actor,
+      suppressNotifications: true
+    });
+    payroll = await db.findOne('payroll_records', { month, employeeId });
+  }
+  if (!payroll) {
+    const err = new Error(`Could not initialize payroll record for ${employeeId}`);
+    err.statusCode = 400;
+    throw err;
+  }
+  if (payroll.paymentStatus === 'Paid' || payroll.paymentStatus === 'Payment Processing') {
+    const err = new Error(`Cannot change salary amount when payout status is "${payroll.paymentStatus}"`);
+    err.statusCode = 409;
+    throw err;
+  }
+
+  const nowIso = new Date().toISOString();
+  const actorName = actor.fullName || actor.username || 'Owner';
+  const cleanReason = String(reason || '').trim() || `Owner direct salary adjustment for ${month}`;
+
+  if (updateBaseStructure && !resetToFormula) {
+    const existingStructures = await ensureDefaultSalaryStructures();
+    const resolvedRole = normalizeEmployeeRole(emp.role) === 'manager' ? 'manager' : 'worker';
+    const existingInd = (existingStructures || []).find(
+      (s) => s.employeeId === employeeId && !s.month
+    );
+    const baseStruct = resolveSalaryStructure(emp, month, existingStructures);
+    const targetBase = Math.max(0, round2Local(newAmount));
+    const updatedFields = {
+      scope: 'individual',
+      role: resolvedRole,
+      employeeId,
+      month: null,
+      baseMonthlySalary: targetBase,
+      minimumLegalWage: Math.min(Number(existingInd?.minimumLegalWage ?? baseStruct.minimumLegalWage ?? 15000), targetBase),
+      defaultMonthlyPanelTarget: Number(existingInd?.defaultMonthlyPanelTarget ?? baseStruct.defaultMonthlyPanelTarget ?? 7),
+      incentivePerExtraPanel: Number(existingInd?.incentivePerExtraPanel ?? baseStruct.incentivePerExtraPanel ?? (resolvedRole === 'manager' ? 250 : 500)),
+      milestoneBonusAt100Pct: Number(existingInd?.milestoneBonusAt100Pct ?? baseStruct.milestoneBonusAt100Pct ?? (resolvedRole === 'manager' ? 2500 : 1000)),
+      managerTeamTargetMultiplier: Number(existingInd?.managerTeamTargetMultiplier ?? baseStruct.managerTeamTargetMultiplier ?? 7),
+      managerResponsibilityWeightPct: Number(existingInd?.managerResponsibilityWeightPct ?? baseStruct.managerResponsibilityWeightPct ?? 20),
+      managerialEvaluationScore: existingInd?.managerialEvaluationScore ?? baseStruct.managerialEvaluationScore ?? null,
+      notes: cleanReason,
+      updatedBy: actor.employeeId || actor.username || 'ADMIN',
+      updatedAt: nowIso
+    };
+    if (existingInd) {
+      await db.updateOne('salary_structures', { _id: existingInd._id }, updatedFields);
+    } else {
+      await db.create('salary_structures', {
+        structureId: `STR-${resolvedRole.toUpperCase()}-${Date.now().toString().slice(-6)}`,
+        ...updatedFields,
+        createdAt: nowIso
+      });
+    }
+    await writePayrollAudit({
+      action: 'SALARY_STRUCTURE_UPDATED',
+      entityId: employeeId,
+      targetEmployeeId: employeeId,
+      month,
+      actor,
+      before: { baseMonthlySalary: baseStruct.baseMonthlySalary },
+      after: { baseMonthlySalary: targetBase },
+      notes: `Owner updated ongoing base monthly salary for ${emp.fullName || employeeId} to ₹${targetBase.toLocaleString('en-IN')}`
+    });
+  }
+
+  if (resetToFormula) {
+    const resetPay = await recomputeSinglePayrollFromAdjustments({
+      payroll: { ...payroll, ownerAdjustmentDelta: null },
+      month,
+      actor,
+      resetOverride: true
+    });
+    const finalResetPay = await db.updateOne(
+      'payroll_records',
+      { _id: resetPay._id },
+      { proposedSalary: resetPay.finalPayableSalary }
+    );
+    await writePayrollAudit({
+      action: 'OWNER_SALARY_AMOUNT_RESET',
+      entityId: payroll.payrollId,
+      targetEmployeeId: employeeId,
+      month,
+      actor,
+      before: { finalPayableSalary: payroll.finalPayableSalary },
+      after: { finalPayableSalary: finalResetPay.finalPayableSalary },
+      notes: `Reset salary for ${emp.fullName || employeeId} back to formula amount ₹${Number(finalResetPay.finalPayableSalary).toLocaleString('en-IN')}`
+    });
+    return finalResetPay;
+  }
+
+  const baseRecomputed = await recomputeSinglePayrollFromAdjustments({
+    payroll: { ...payroll, ownerAdjustmentDelta: null },
+    month,
+    actor
+  });
+  const formulaBase = Number(baseRecomputed.formulaComputedSalary ?? baseRecomputed.finalPayableSalary ?? 0);
+  const targetAmount = Math.max(0, round2Local(newAmount));
+  const delta = round2Local(targetAmount - formulaBase);
+  const hasMeaningfulDelta = Math.abs(delta) >= 0.01;
+
+  const updatedPayroll = await db.updateOne(
+    'payroll_records',
+    { _id: baseRecomputed._id },
+    {
+      formulaComputedSalary: formulaBase,
+      ownerAdjustmentDelta: hasMeaningfulDelta ? delta : null,
+      ownerAmountOverride: hasMeaningfulDelta ? targetAmount : null,
+      ownerOverrideReason: hasMeaningfulDelta ? cleanReason : null,
+      ownerOverrideAt: hasMeaningfulDelta ? nowIso : null,
+      ownerOverrideBy: hasMeaningfulDelta ? actorName : null,
+      finalPayableSalary: targetAmount,
+      proposedSalary: targetAmount,
+      ...(payroll.isLocked
+        ? {
+            correctionCount: (Number(payroll.correctionCount) || 0) + 1,
+            lastCorrectedAt: nowIso,
+            lastCorrectedBy: actorName
+          }
+        : {}),
+      complianceNote:
+        targetAmount < Number(baseRecomputed.legalMinimumFloor ?? 15000)
+          ? `Owner authorized custom payable amount ₹${targetAmount.toLocaleString('en-IN')}: ${cleanReason}`
+          : hasMeaningfulDelta
+            ? `Owner updated payable salary to ₹${targetAmount.toLocaleString('en-IN')}: ${cleanReason}`
+            : baseRecomputed.complianceNote,
+      updatedBy: actor.employeeId || actor.username || 'ADMIN',
+      updatedAt: nowIso
+    }
+  );
+
+  await db.create('payroll_approvals', {
+    approvalId: `EDT-${Date.now().toString().slice(-6)}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+    payrollId: updatedPayroll.payrollId,
+    month,
+    employeeId,
+    employeeName: updatedPayroll.employeeName,
+    action: payroll.isLocked ? 'OWNER_LOCKED_SALARY_EDITED' : 'OWNER_SALARY_AMOUNT_EDITED',
+    status: updatedPayroll.approvalStatus || 'Draft',
+    finalPayableSalary: targetAmount,
+    approvedById: actor.employeeId || actor.username || 'ADMIN',
+    approvedByName: actorName,
+    notes: `${cleanReason} (₹${Number(payroll.finalPayableSalary).toLocaleString('en-IN')} → ₹${targetAmount.toLocaleString('en-IN')})`,
+    createdAt: nowIso
+  });
+
+  await writePayrollAudit({
+    action: 'OWNER_SALARY_AMOUNT_EDITED',
+    entityId: updatedPayroll.payrollId,
+    targetEmployeeId: employeeId,
+    month,
+    actor,
+    before: { finalPayableSalary: payroll.finalPayableSalary },
+    after: { finalPayableSalary: targetAmount, ownerAdjustmentDelta: delta },
+    notes: `Owner changed ${updatedPayroll.employeeName} (${employeeId}) salary for ${month}: ₹${Number(payroll.finalPayableSalary).toLocaleString('en-IN')} → ₹${targetAmount.toLocaleString('en-IN')} (${cleanReason})`
+  });
+
+  return updatedPayroll;
+}
+
+async function verifyAndSaveEmployeeUpiByOwner({ employeeId, upiVpa, accountHolderName, actor = {} }) {
+  const emp = await db.findOne('employees', { employeeId });
+  if (!emp) {
+    return { ok: false, statusCode: 404, message: 'Employee not found' };
+  }
+
+  const cleanVpa = String(upiVpa || '').trim().toLowerCase();
+  const cfg = await getPayoutProviderConfig();
+  const vRes = await verifyUpiBeneficiary({
+    vpa: cleanVpa,
+    beneficiaryName: accountHolderName || emp.fullName,
+    employeeId,
+    config: cfg
+  });
+
+  const nowIso = new Date().toISOString();
+  const maskedVpa = _maskUpiVpa(cleanVpa);
+  const existing = await db.findOne('employee_upi_details', { employeeId });
+
+  if (!vRes.verified) {
+    const failedPayload = {
+      employeeId,
+      employeeName: emp.fullName,
+      maskedVpa,
+      verifiedName: accountHolderName || emp.fullName,
+      verificationStatus: 'FAILED',
+      provider: vRes.provider || cfg.effectiveChannel,
+      lastFailureReason: vRes.failureReason || 'UPI verification failed',
+      updatedBy: actor.employeeId || actor.username || 'ADMIN',
+      updatedAt: nowIso
+    };
+    if (existing) {
+      await db.updateOne('employee_upi_details', { _id: existing._id }, failedPayload);
+    } else {
+      await db.create('employee_upi_details', { ...failedPayload, createdAt: nowIso });
+    }
+    return { ok: false, statusCode: 400, message: vRes.failureReason || 'UPI verification failed with payment provider' };
+  }
+
+  const encryptedVpa = _encryptUpiVpa(cleanVpa);
+  const verifiedPayload = {
+    employeeId,
+    employeeName: emp.fullName,
+    encryptedVpa,
+    maskedVpa,
+    verifiedName: vRes.verifiedName || accountHolderName || emp.fullName,
+    verificationStatus: 'VERIFIED',
+    provider: vRes.provider || cfg.effectiveChannel,
+    providerReference: vRes.providerReference || existing?.providerReference || null,
+    fundAccountId: vRes.fundAccountId || existing?.fundAccountId || null,
+    verifiedAt: nowIso,
+    lastFailureReason: null,
+    updatedBy: actor.employeeId || actor.username || 'ADMIN',
+    updatedAt: nowIso
+  };
+
+  if (existing) {
+    await db.updateOne('employee_upi_details', { _id: existing._id }, verifiedPayload);
+  } else {
+    await db.create('employee_upi_details', { ...verifiedPayload, createdAt: nowIso });
+  }
+
+  const empPayrolls = await db.find('payroll_records', { employeeId });
+  for (const p of empPayrolls || []) {
+    const patch = { upiVerified: true };
+    if (p.paymentStatus === 'Awaiting Verified UPI') {
+      patch.paymentStatus = 'Unpaid';
+    }
+    await db.updateOne('payroll_records', { _id: p._id }, patch);
+  }
+
+  await writePayrollAudit({
+    action: 'OWNER_REGISTERED_EMPLOYEE_UPI',
+    entityId: employeeId,
+    targetEmployeeId: employeeId,
+    actor,
+    before: { maskedVpa: existing?.maskedVpa || null, status: existing?.verificationStatus || 'UNREGISTERED' },
+    after: { maskedVpa, status: 'VERIFIED', provider: verifiedPayload.provider },
+    notes: `Owner verified UPI ID (${maskedVpa}) for ${emp.fullName} (${employeeId}) via ${verifiedPayload.provider}`
+  });
+
+  return {
+    ok: true,
+    upiDetails: {
+      employeeId,
+      maskedVpa,
+      verifiedName: verifiedPayload.verifiedName,
+      verificationStatus: 'VERIFIED',
+      provider: verifiedPayload.provider,
+      verifiedAt: nowIso
+    }
+  };
 }
 
 // ─── 1. WORKER DASHBOARD ("My Monthly Target & Performance") ────────────────
@@ -1678,6 +1980,164 @@ router.post(
     } catch (error) {
       console.error('[PayrollPerformance] Post-lock correction error:', error);
       res.status(500).json({ message: 'Failed to apply post-lock correction' });
+    }
+  }
+);
+
+// Owner direct edit of any employee's payable salary amount (works on PREVIEW, Draft, or Locked Unpaid)
+router.put(
+  '/owner/payroll/:employeeId/amount',
+  authenticateToken,
+  authorizeRole(['admin']),
+  validateBody(ownerEditEmployeeSalarySchema),
+  async (req, res) => {
+    try {
+      const month = req.validatedBody.month || getCurrentISTMonth();
+      const updatedPayroll = await applyOwnerSalaryAmountEdit({
+        employeeId: req.params.employeeId,
+        month,
+        newAmount: req.validatedBody.newAmount,
+        reason: req.validatedBody.reason,
+        updateBaseStructure: req.validatedBody.updateBaseStructure,
+        resetToFormula: req.validatedBody.resetToFormula,
+        actor: req.user
+      });
+      res.json({
+        success: true,
+        message: req.validatedBody.resetToFormula
+          ? `Reset ${updatedPayroll.employeeName} salary to ₹${Number(updatedPayroll.finalPayableSalary).toLocaleString('en-IN')}`
+          : `Updated ${updatedPayroll.employeeName} salary for ${month} to ₹${Number(updatedPayroll.finalPayableSalary).toLocaleString('en-IN')}`,
+        payroll: updatedPayroll
+      });
+    } catch (error) {
+      console.error('[PayrollPerformance] Owner edit salary amount error:', error);
+      res.status(error.statusCode || 500).json({
+        message: error.message || 'Failed to update employee salary amount'
+      });
+    }
+  }
+);
+
+// Owner register & verify an employee's UPI ID directly (encrypted at rest; never exposed in worker views)
+router.post(
+  '/owner/employees/:employeeId/upi',
+  authenticateToken,
+  authorizeRole(['admin']),
+  validateBody(registerUpiSchema),
+  async (req, res) => {
+    try {
+      const result = await verifyAndSaveEmployeeUpiByOwner({
+        employeeId: req.params.employeeId,
+        upiVpa: req.validatedBody.upiVpa,
+        accountHolderName: req.validatedBody.accountHolderName,
+        actor: req.user
+      });
+      if (!result.ok) {
+        return res.status(result.statusCode || 400).json({ success: false, message: result.message });
+      }
+      res.json({
+        success: true,
+        message: `UPI ID verified (${result.upiDetails.maskedVpa}) for ${result.upiDetails.verifiedName}`,
+        upiDetails: result.upiDetails
+      });
+    } catch (error) {
+      console.error('[PayrollPerformance] Owner UPI verify error:', error);
+      res.status(500).json({ message: 'Failed to verify and save employee UPI ID' });
+    }
+  }
+);
+
+// Owner single-employee 1-click Pay Now (supports registering UPI + optional salary update + payout)
+router.post(
+  '/owner/payroll/:employeeId/pay',
+  authenticateToken,
+  authorizeRole(['admin']),
+  validateBody(ownerEmployeePayNowSchema),
+  async (req, res) => {
+    try {
+      const employeeId = req.params.employeeId;
+      const month = req.validatedBody.month || getCurrentISTMonth();
+      const emp = await db.findOne('employees', { employeeId });
+      if (!emp) return res.status(404).json({ message: 'Employee not found' });
+
+      const existingPay = await db.findOne('payroll_records', { month, employeeId });
+      if (existingPay && (existingPay.paymentStatus === 'Paid' || existingPay.paymentStatus === 'Payment Processing')) {
+        return res.status(409).json({
+          message: `Salary for ${emp.fullName || employeeId} (${month}) is already "${existingPay.paymentStatus}".`
+        });
+      }
+
+      if (req.validatedBody.upiVpa) {
+        const upiOutcome = await verifyAndSaveEmployeeUpiByOwner({
+          employeeId,
+          upiVpa: req.validatedBody.upiVpa,
+          accountHolderName: req.validatedBody.accountHolderName || emp.fullName,
+          actor: req.user
+        });
+        if (!upiOutcome.ok) {
+          return res.status(upiOutcome.statusCode || 400).json({
+            success: false,
+            message: upiOutcome.message
+          });
+        }
+      }
+
+      const upiRec = await db.findOne('employee_upi_details', { employeeId });
+      if (!upiRec || upiRec.verificationStatus !== 'VERIFIED' || !upiRec.encryptedVpa) {
+        return res.status(400).json({
+          success: false,
+          requiresUpi: true,
+          message: `No verified UPI ID is registered for ${emp.fullName || employeeId}. Please enter a valid UPI ID (e.g. name@okaxis) to verify and pay.`
+        });
+      }
+
+      if (req.validatedBody.overrideAmount !== undefined) {
+        await applyOwnerSalaryAmountEdit({
+          employeeId,
+          month,
+          newAmount: req.validatedBody.overrideAmount,
+          reason: req.validatedBody.reason || `Owner payout amount set during ${month} payment`,
+          actor: req.user
+        });
+      }
+
+      const result = await approveAndPayMonthlyPayroll({
+        month,
+        employeeIds: [employeeId],
+        approvalNotes: req.validatedBody.approvalNotes || `Direct Owner UPI payout for ${emp.fullName || employeeId}`,
+        actor: req.user
+      });
+
+      if (result.insufficientFunds) {
+        return res.status(400).json({ success: false, ...result });
+      }
+      if (result.alreadySettled) {
+        return res.status(409).json({ success: false, ...result });
+      }
+
+      const singleRes = result.results?.[0] || {};
+      if (singleRes.status === 'FAILED' || singleRes.status === 'REVERSED') {
+        return res.status(400).json({
+          success: false,
+          payoutFailed: true,
+          message: singleRes.failureReason || `Payout ${singleRes.status} for ${emp.fullName || employeeId}`,
+          ...result
+        });
+      }
+
+      res.json({
+        success: true,
+        message:
+          singleRes.status === 'SUCCESS'
+            ? `Paid ₹${Number(singleRes.amount || 0).toLocaleString('en-IN')} to ${emp.fullName || employeeId} (${upiRec.maskedVpa}). UTR: ${singleRes.utr}`
+            : `Payout initiated (${singleRes.status}) for ${emp.fullName || employeeId} — ₹${Number(singleRes.amount || 0).toLocaleString('en-IN')}.`,
+        ...result
+      });
+    } catch (error) {
+      console.error('[PayrollPerformance] Owner single pay error:', error);
+      res.status(error.statusCode || 500).json({
+        message: error.message || 'Failed to pay employee salary'
+      });
     }
   }
 );

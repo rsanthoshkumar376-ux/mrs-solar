@@ -1073,6 +1073,12 @@ export async function generateMonthlyPerformanceAndDraftPayroll({
       continue;
     }
 
+    const hasDelta =
+      existingPay?.ownerAdjustmentDelta !== null && existingPay?.ownerAdjustmentDelta !== undefined;
+    const resolvedFinalPayable = hasDelta
+      ? Math.max(0, round2(breakdown.finalPayableSalary + Number(existingPay.ownerAdjustmentDelta)))
+      : breakdown.finalPayableSalary;
+
     const payPayload = {
       payrollId: existingPay?.payrollId || `PAY-${month}-${emp.employeeId}`,
       month,
@@ -1093,11 +1099,17 @@ export async function generateMonthlyPerformanceAndDraftPayroll({
       grossPayableBeforeDeductions: breakdown.grossPayableBeforeDeductions,
       legalMinimumFloor: breakdown.legalMinimumFloor,
       wageFloorApplied: breakdown.wageFloorApplied,
-      finalPayableSalary: breakdown.finalPayableSalary,
+      formulaComputedSalary: breakdown.finalPayableSalary,
+      ownerAdjustmentDelta: hasDelta ? round2(Number(existingPay.ownerAdjustmentDelta)) : null,
+      ownerAmountOverride: hasDelta ? resolvedFinalPayable : null,
+      ownerOverrideReason: hasDelta ? existingPay.ownerOverrideReason || null : null,
+      ownerOverrideAt: hasDelta ? existingPay.ownerOverrideAt || null : null,
+      ownerOverrideBy: hasDelta ? existingPay.ownerOverrideBy || null : null,
+      finalPayableSalary: resolvedFinalPayable,
       proposedSalary:
         existingPay?.proposedSalary !== undefined && existingPay?.managerSubmittedAt
           ? Number(existingPay.proposedSalary)
-          : breakdown.finalPayableSalary,
+          : resolvedFinalPayable,
       proposedVariableBonus: Number(existingPay?.proposedVariableBonus || 0),
       managerSubmittedAt: existingPay?.managerSubmittedAt || null,
       managerSubmittedById: existingPay?.managerSubmittedById || null,
@@ -1727,12 +1739,16 @@ export async function submitManagerTeamPayroll({
 export async function approveAndPayMonthlyPayroll({
   month = getCurrentISTMonth(),
   payrollIds = null,
+  employeeIds = null,
   requireAsyncWebhook = false,
   approvalNotes = 'Authorized via Owner Approve & Pay Monthly Salaries',
   actor = { employeeId: 'ADMIN', fullName: 'Owner', role: 'admin' }
 } = {}) {
-  const lockKey = `PAY_MONTH_${month}`;
-  if (inFlightBatchPayments.has(lockKey)) {
+  const isScopedByEmployees =
+    Array.isArray(employeeIds) && employeeIds.length > 0 && (!Array.isArray(payrollIds) || payrollIds.length === 0);
+  const monthLockKey = `PAY_MONTH_${month}`;
+  const lockKey = isScopedByEmployees ? `${monthLockKey}_${employeeIds.join(',')}` : monthLockKey;
+  if (inFlightBatchPayments.has(monthLockKey) || inFlightBatchPayments.has(lockKey)) {
     const err = new Error(`Payout batch for ${month} is already executing. Duplicate concurrent payout blocked.`);
     err.statusCode = 409;
     throw err;
@@ -1740,8 +1756,13 @@ export async function approveAndPayMonthlyPayroll({
 
   inFlightBatchPayments.set(lockKey, Date.now());
   try {
-    // Ensure all employees have calculated payroll records cleanly first
-    await generateMonthlyPerformanceAndDraftPayroll({ month, actor, suppressNotifications: true });
+    // Ensure all targeted employees have calculated payroll records cleanly first
+    await generateMonthlyPerformanceAndDraftPayroll({
+      month,
+      employeeIds: isScopedByEmployees ? employeeIds : null,
+      actor,
+      suppressNotifications: true
+    });
 
     const [cfg, payrolls, upiList, existingTxns, employees, users] = await Promise.all([
       getPayoutProviderConfig(),
@@ -1753,12 +1774,14 @@ export async function approveAndPayMonthlyPayroll({
     ]);
 
     const filterIds = Array.isArray(payrollIds) && payrollIds.length > 0 ? new Set(payrollIds) : null;
+    const employeeFilterIds = Array.isArray(employeeIds) && employeeIds.length > 0 ? new Set(employeeIds) : null;
     const upiByEmp = new Map((upiList || []).map((u) => [u.employeeId, u]));
     const empById = new Map((employees || []).map((e) => [e.employeeId, e]));
     const userByEmpId = new Map((users || []).filter((u) => u.employeeId).map((u) => [u.employeeId, u]));
 
     const eligible = (payrolls || []).filter((p) => {
       if (filterIds && !filterIds.has(p.payrollId) && !filterIds.has(p._id)) return false;
+      if (employeeFilterIds && !employeeFilterIds.has(p.employeeId)) return false;
       if (p.paymentStatus === 'Paid' || p.paymentStatus === 'Payment Processing') return false;
       const activeTxn = (existingTxns || []).find(
         (t) => t.payrollId === p.payrollId && (t.status === 'SUCCESS' || t.status === 'PROCESSING')
@@ -1866,7 +1889,8 @@ export async function approveAndPayMonthlyPayroll({
 
       const decryptedVpa = decryptUpiVpa(upiRec.encryptedVpa);
       const txnId = `TXN-${month.replace('-', '')}-${pay.employeeId}-${Date.now().toString().slice(-5)}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
-      const idempotencyKey = `IDEM-${pay.payrollId}-ATTEMPT-1`;
+      const priorAttempts = (existingTxns || []).filter((t) => t.payrollId === pay.payrollId).length;
+      const idempotencyKey = `IDEM-${pay.payrollId}-ATTEMPT-${priorAttempts + 1}`;
 
       const providerRes = await initiateUpiPayout({
         transactionId: txnId,
@@ -2020,8 +2044,15 @@ export async function approveAndPayMonthlyPayroll({
       metadata: { batchId, month, paidCount, processingCount, failedCount, awaitingUpiCount, totalDisbursed: round2(totalDisbursed) }
     });
 
+    const summaryMessage =
+      paidCount === 0 && processingCount === 0 && failedCount === 0 && awaitingUpiCount > 0
+        ? `${awaitingUpiCount} employee(s) approved, awaiting verified UPI ID. Click Pay / Set UPI on an employee row to enter their UPI ID and disburse.`
+        : `Paid: ${paidCount}, Processing: ${processingCount}, Failed: ${failedCount}, Awaiting UPI: ${awaitingUpiCount}, Total Paid: ₹${round2(totalDisbursed).toLocaleString('en-IN')}`;
+
     return {
       ok: true,
+      message: summaryMessage,
+      awaitingUpiOnly: paidCount === 0 && processingCount === 0 && failedCount === 0 && awaitingUpiCount > 0,
       batch,
       results,
       summary: { paidCount, processingCount, failedCount, awaitingUpiCount, totalDisbursed: round2(totalDisbursed), remainingBalance: currentBalance }

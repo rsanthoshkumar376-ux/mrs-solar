@@ -235,8 +235,38 @@ export const managerSubmitTeamPayrollSchema = z.object({
 export const ownerApproveAndPaySchema = z.object({
   month: optMonthStringSchema,
   payrollIds: z.array(z.string().trim().min(1).max(80)).max(500).optional(),
+  employeeIds: z.array(z.string().trim().min(1).max(60)).max(500).optional(),
   requireAsyncWebhook: z.boolean().optional().default(false),
   approvalNotes: optStr('Authorization notes', { max: 500 })
+});
+
+/**
+ * Owner direct employee salary edit schema (for a specific month, optionally updating base structure).
+ */
+export const ownerEditEmployeeSalarySchema = z.object({
+  month: optMonthStringSchema,
+  newAmount: reqNum('New salary amount', { min: 0, max: 500000 }),
+  reason: optStr('Reason for salary update', { max: 500 }),
+  updateBaseStructure: z.boolean().optional().default(false),
+  resetToFormula: z.boolean().optional().default(false)
+});
+
+/**
+ * Owner single-employee Pay Now schema (supports registering/updating UPI + optional amount override in 1 flow).
+ */
+export const ownerEmployeePayNowSchema = z.object({
+  month: optMonthStringSchema,
+  upiVpa: z.preprocess(
+    (v) => (v === undefined || v === null || String(v).trim() === '' ? undefined : String(v).trim()),
+    z
+      .string()
+      .regex(/^[a-zA-Z0-9._-]{2,128}@[a-zA-Z0-9.-]{2,64}$/, 'Enter a valid UPI ID such as name@okaxis or mobile@ybl')
+      .optional()
+  ),
+  accountHolderName: optStr('Beneficiary name', { max: 120 }),
+  overrideAmount: optNum('Payable salary amount', { min: 1, max: 500000 }),
+  reason: optStr('Salary override reason', { max: 500 }),
+  approvalNotes: optStr('Payout authorization notes', { max: 500 })
 });
 
 /**

@@ -4,7 +4,9 @@ import {
   AlertTriangle,
   Award,
   CheckCircle2,
+  CreditCard,
   Download,
+  Edit3,
   FileSpreadsheet,
   History,
   Lock,
@@ -70,6 +72,12 @@ export default function OwnerSalaryPerformanceControl() {
     reason: '',
     legalBasis: ''
   });
+
+  // Direct Edit Salary Amount Modal (works on PREVIEW, Draft, and Locked Unpaid rows)
+  const [editAmountModal, setEditAmountModal] = useState(null);
+
+  // Single-Employee Pay Now / UPI Registration Modal
+  const [payWorkerModal, setPayWorkerModal] = useState(null);
 
   // Owner Payout Provider & Payroll Schedule state
   const [payoutCfgForm, setPayoutCfgForm] = useState({
@@ -277,18 +285,159 @@ export default function OwnerSalaryPerformanceControl() {
     setFeedback('');
     try {
       const res = await api.post('/payroll-performance/owner/approve-and-pay', { month });
+      const s = res.data?.summary || {};
       if (res.data?.insufficientFunds) {
         setError(res.data.message);
+      } else if (res.data?.awaitingUpiOnly || ((s.paidCount || 0) === 0 && (s.processingCount || 0) === 0 && (s.awaitingUpiCount || 0) > 0)) {
+        setError(
+          res.data?.message ||
+            `${s.awaitingUpiCount} employee(s) do not have a verified UPI ID yet. Click "Pay Now" or "Set UPI" on any row to enter their UPI ID and pay immediately.`
+        );
       } else {
-        const s = res.data?.summary || {};
         setFeedback(
           res.data?.message ||
-            `${t('payrollPerf.approvePayCompleteMsg')} Paid: ${s.paidCount || 0}, Processing: ${s.processingCount || 0}, Failed: ${s.failedCount || 0}, Total: ${formatCurrency(s.totalDisbursed || 0)}`
+            `${t('payrollPerf.approvePayCompleteMsg')} Paid: ${s.paidCount || 0}, Processing: ${s.processingCount || 0}, Failed: ${s.failedCount || 0}, Awaiting UPI: ${s.awaitingUpiCount || 0}, Total: ${formatCurrency(s.totalDisbursed || 0)}`
         );
       }
       await loadOwnerControl();
     } catch (err) {
       setError(err.response?.data?.message || t('payrollPerf.submitError'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openEditAmountModal = (emp) => {
+    const pay = emp?.payroll || {};
+    setError('');
+    setFeedback('');
+    setEditAmountModal({
+      employee: emp,
+      payroll: pay,
+      newAmount: Number(pay.finalPayableSalary ?? emp?.structure?.baseMonthlySalary ?? 15000),
+      reason: pay.ownerOverrideReason || '',
+      updateBaseStructure: false,
+      isOverridden: pay.ownerAmountOverride !== null && pay.ownerAmountOverride !== undefined
+    });
+  };
+
+  const handleSaveEditedAmount = async (e, { resetToFormula = false } = {}) => {
+    if (e?.preventDefault) e.preventDefault();
+    if (!editAmountModal?.employee?.employeeId) return;
+    setBusy(true);
+    setError('');
+    setFeedback('');
+    try {
+      const empId = editAmountModal.employee.employeeId;
+      const res = await api.put(`/payroll-performance/owner/payroll/${empId}/amount`, {
+        month,
+        newAmount: resetToFormula ? 0 : Number(editAmountModal.newAmount),
+        reason: editAmountModal.reason?.trim() || undefined,
+        updateBaseStructure: Boolean(editAmountModal.updateBaseStructure),
+        resetToFormula
+      });
+      setEditAmountModal(null);
+      setFeedback(res.data?.message || t('payrollPerf.salaryAmountUpdatedMsg'));
+      await loadOwnerControl();
+    } catch (err) {
+      setError(err.response?.data?.message || t('payrollPerf.submitError'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openPayWorkerModal = (emp, { changeUpi = false } = {}) => {
+    const pay = emp?.payroll || {};
+    setError('');
+    setFeedback('');
+    setPayWorkerModal({
+      employee: emp,
+      payroll: pay,
+      amount: Number(pay.finalPayableSalary ?? emp?.structure?.baseMonthlySalary ?? 15000),
+      upiVpa: '',
+      accountHolderName: emp.fullName || emp.employeeId,
+      changeUpi: !emp.upiVerified || changeUpi,
+      notes: ''
+    });
+  };
+
+  const handleSaveEmployeeUpiOnly = async () => {
+    if (!payWorkerModal?.employee?.employeeId) return;
+    if (!payWorkerModal.upiVpa?.trim()) {
+      setError(t('payrollPerf.upiRequiredMsg'));
+      return;
+    }
+    setBusy(true);
+    setError('');
+    setFeedback('');
+    try {
+      const empId = payWorkerModal.employee.employeeId;
+      const res = await api.post(`/payroll-performance/owner/employees/${empId}/upi`, {
+        upiVpa: payWorkerModal.upiVpa.trim(),
+        accountHolderName: payWorkerModal.accountHolderName?.trim() || payWorkerModal.employee.fullName,
+        verifyNow: true
+      });
+      setFeedback(res.data?.message || t('payrollPerf.upiVerifiedSuccess'));
+      setPayWorkerModal((prev) =>
+        prev
+          ? {
+              ...prev,
+              changeUpi: false,
+              upiVpa: '',
+              employee: {
+                ...prev.employee,
+                upiVerified: true,
+                upiStatus: 'VERIFIED',
+                upiMasked: res.data?.upiDetails?.maskedVpa || prev.employee.upiMasked
+              }
+            }
+          : null
+      );
+      await loadOwnerControl();
+    } catch (err) {
+      setError(err.response?.data?.message || t('payrollPerf.upiVerifyError'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmPaySingleEmployee = async (e) => {
+    e.preventDefault();
+    if (!payWorkerModal?.employee?.employeeId) return;
+    const emp = payWorkerModal.employee;
+    const pay = payWorkerModal.payroll || {};
+
+    if ((!emp.upiVerified || payWorkerModal.changeUpi) && !payWorkerModal.upiVpa?.trim()) {
+      setError(t('payrollPerf.upiRequiredMsg'));
+      return;
+    }
+
+    setBusy(true);
+    setError('');
+    setFeedback('');
+    try {
+      const payload = {
+        month,
+        approvalNotes: payWorkerModal.notes?.trim() || undefined
+      };
+      if (payWorkerModal.upiVpa?.trim()) {
+        payload.upiVpa = payWorkerModal.upiVpa.trim();
+        payload.accountHolderName = payWorkerModal.accountHolderName?.trim() || emp.fullName;
+      }
+      const origAmt = Number(pay.finalPayableSalary ?? 0);
+      const nextAmt = Number(payWorkerModal.amount ?? origAmt);
+      if (Math.abs(nextAmt - origAmt) >= 0.01) {
+        payload.overrideAmount = nextAmt;
+        payload.reason = payWorkerModal.notes?.trim() || `Owner updated salary from ₹${origAmt} to ₹${nextAmt} at payout`;
+      }
+
+      const res = await api.post(`/payroll-performance/owner/payroll/${emp.employeeId}/pay`, payload);
+      setPayWorkerModal(null);
+      setFeedback(res.data?.message || t('payrollPerf.approvePayCompleteMsg'));
+      await loadOwnerControl();
+    } catch (err) {
+      setError(err.response?.data?.message || t('payrollPerf.submitError'));
+      await loadOwnerControl();
     } finally {
       setBusy(false);
     }
@@ -653,6 +802,49 @@ export default function OwnerSalaryPerformanceControl() {
                             {t('payrollPerf.postLockCorrectBtn')}
                           </button>
                         )}
+                        {pay.paymentStatus !== 'Paid' && pay.paymentStatus !== 'Payment Processing' && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => openEditAmountModal(emp)}
+                              className="px-2.5 py-1 rounded-lg bg-sky-100 text-sky-800 dark:bg-sky-900/40 dark:text-sky-300 text-[10px] font-bold inline-flex items-center gap-1"
+                            >
+                              <Edit3 className="w-3 h-3" />
+                              <span>{t('payrollPerf.editAmountBtn')}</span>
+                            </button>
+                            {!emp.upiVerified && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => openPayWorkerModal(emp, { changeUpi: true })}
+                                className="px-2 py-1 rounded-lg bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 text-[10px] font-bold inline-flex items-center gap-1"
+                              >
+                                <Smartphone className="w-3 h-3" />
+                                <span>{t('payrollPerf.setUpiBtn')}</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => openPayWorkerModal(emp)}
+                              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-extrabold inline-flex items-center gap-1"
+                            >
+                              <CreditCard className="w-3 h-3" />
+                              <span>
+                                {pay.paymentStatus === 'Failed' || pay.paymentStatus === 'Reversed'
+                                  ? t('payrollPerf.retryPayoutBtn')
+                                  : t('payrollPerf.payNowBtn')}
+                              </span>
+                            </button>
+                          </>
+                        )}
+                        {pay.paymentStatus === 'Paid' && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-100 text-emerald-700 text-[10px] font-extrabold">
+                            <CheckCircle2 className="w-3 h-3" />
+                            <span>{pay.upiTransactionRef || 'Paid'}</span>
+                          </span>
+                        )}
                       </td>
                     </tr>
                   );
@@ -810,7 +1002,25 @@ export default function OwnerSalaryPerformanceControl() {
                 <label className="block font-bold mb-1">{t('payrollPerf.optionalEmpOverride')}</label>
                 <select
                   value={cfgForm.employeeId}
-                  onChange={(e) => setCfgForm({ ...cfgForm, employeeId: e.target.value })}
+                  onChange={(e) => {
+                    const selectedId = e.target.value;
+                    const chosen = allEmployees.find((emp) => emp.employeeId === selectedId);
+                    if (chosen?.structure) {
+                      setCfgForm({
+                        ...cfgForm,
+                        employeeId: selectedId,
+                        role: chosen.role || cfgForm.role,
+                        baseMonthlySalary: Number(chosen.structure.baseMonthlySalary ?? 15000),
+                        minimumLegalWage: Number(chosen.structure.minimumLegalWage ?? 15000),
+                        defaultMonthlyPanelTarget: Number(chosen.structure.defaultMonthlyPanelTarget ?? 7),
+                        incentivePerExtraPanel: Number(chosen.structure.incentivePerExtraPanel ?? 500),
+                        milestoneBonusAt100Pct: Number(chosen.structure.milestoneBonusAt100Pct ?? 1000),
+                        managerTeamTargetMultiplier: Number(chosen.structure.managerTeamTargetMultiplier ?? 7)
+                      });
+                    } else {
+                      setCfgForm({ ...cfgForm, employeeId: selectedId });
+                    }
+                  }}
                   className="w-full p-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
                 >
                   <option value="">All ({cfgForm.role} role default)</option>
@@ -1150,6 +1360,235 @@ export default function OwnerSalaryPerformanceControl() {
                   className="px-4 py-1.5 rounded-xl bg-[#0B132B] text-[#FFB703] font-extrabold"
                 >
                   {isPostLockMode ? t('payrollPerf.applyCorrectionBtn') : t('payrollPerf.saveAdjustmentBtn')}
+                </button>
+              </div>
+            </form>
+          </SolarModalShell>
+        )}
+
+        {/* Owner Direct Edit Salary Amount Modal */}
+        {editAmountModal && (
+          <SolarModalShell maxWidth="max-w-md" onClose={() => setEditAmountModal(null)}>
+            <form onSubmit={(e) => handleSaveEditedAmount(e, { resetToFormula: false })} className="p-5 space-y-3 text-xs">
+              <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
+                <div>
+                  <h4 className="text-sm font-extrabold text-[#0B132B] dark:text-white">
+                    {t('payrollPerf.editAmountModalTitle')} — {editAmountModal.employee.fullName}
+                  </h4>
+                  <p className="text-[11px] text-slate-500">
+                    {editAmountModal.employee.employeeId} • {editAmountModal.employee.role?.toUpperCase()} • {month}
+                  </p>
+                </div>
+                <button type="button" onClick={() => setEditAmountModal(null)}>✕</button>
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                <div>
+                  <div className="text-[10px] text-slate-500 uppercase font-bold">{t('payrollPerf.currentPayableLabel')}</div>
+                  <div className="text-base font-black text-[#0B132B] dark:text-white">
+                    {formatCurrency(editAmountModal.payroll?.finalPayableSalary || 0)}
+                  </div>
+                </div>
+                <div className="text-right text-[11px] text-slate-500">
+                  <div>{editAmountModal.payroll?.completedPanels ?? 0}/{editAmountModal.payroll?.targetPanels ?? 7} panels</div>
+                  {editAmountModal.payroll?.isLocked && (
+                    <span className="text-amber-600 font-bold">Locked (Audited Edit)</span>
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold mb-1 text-[#0B132B] dark:text-slate-200">
+                  {t('payrollPerf.newSalaryAmountLabel')}
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={500000}
+                  step="1"
+                  required
+                  value={editAmountModal.newAmount}
+                  onChange={(e) => setEditAmountModal({ ...editAmountModal, newAmount: e.target.value })}
+                  className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-base font-black"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold mb-1 text-[#0B132B] dark:text-slate-200">
+                  {t('payrollPerf.changeReasonOptionalLabel')}
+                </label>
+                <input
+                  type="text"
+                  value={editAmountModal.reason}
+                  onChange={(e) => setEditAmountModal({ ...editAmountModal, reason: e.target.value })}
+                  placeholder={t('payrollPerf.editAmountReasonPlaceholder')}
+                  className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
+                />
+              </div>
+
+              <label className="flex items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={editAmountModal.updateBaseStructure}
+                  onChange={(e) => setEditAmountModal({ ...editAmountModal, updateBaseStructure: e.target.checked })}
+                  className="rounded border-slate-300"
+                />
+                <span>{t('payrollPerf.applyOngoingStructureLabel')}</span>
+              </label>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                {editAmountModal.isOverridden ? (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleSaveEditedAmount(null, { resetToFormula: true })}
+                    className="px-3 py-1.5 rounded-xl bg-amber-100 text-amber-800 font-bold"
+                  >
+                    {t('payrollPerf.resetFormulaBtn')}
+                  </button>
+                ) : (
+                  <span />
+                )}
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditAmountModal(null)}
+                    className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 font-bold"
+                  >
+                    {t('cancel')}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="px-4 py-1.5 rounded-xl bg-[#0B132B] text-[#FFB703] font-extrabold"
+                  >
+                    {t('payrollPerf.saveAmountBtn')}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </SolarModalShell>
+        )}
+
+        {/* Owner Single-Employee Pay Now & UPI Verification Modal */}
+        {payWorkerModal && (
+          <SolarModalShell maxWidth="max-w-md" onClose={() => setPayWorkerModal(null)}>
+            <form onSubmit={handleConfirmPaySingleEmployee} className="p-5 space-y-3 text-xs">
+              <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
+                <div>
+                  <h4 className="text-sm font-extrabold text-[#0B132B] dark:text-white flex items-center gap-1.5">
+                    <CreditCard className="w-4 h-4 text-emerald-600" />
+                    <span>{t('payrollPerf.payModalTitle')} — {payWorkerModal.employee.fullName}</span>
+                  </h4>
+                  <p className="text-[11px] text-slate-500">
+                    {payWorkerModal.employee.employeeId} • {month} • Balance: {formatCurrency(data?.companyBalance?.availableBalance || 0)}
+                  </p>
+                </div>
+                <button type="button" onClick={() => setPayWorkerModal(null)}>✕</button>
+              </div>
+
+              <div>
+                <label className="block font-bold mb-1 text-[#0B132B] dark:text-slate-200">
+                  {t('payrollPerf.amountToPayLabel')}
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={500000}
+                  step="1"
+                  required
+                  value={payWorkerModal.amount}
+                  onChange={(e) => setPayWorkerModal({ ...payWorkerModal, amount: e.target.value })}
+                  className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-base font-black text-emerald-700 dark:text-emerald-400"
+                />
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-[#0B132B] dark:text-white flex items-center gap-1.5">
+                    <Smartphone className="w-3.5 h-3.5 text-[#FFB703]" />
+                    <span>{t('payrollPerf.beneficiaryUpiSection')}</span>
+                  </span>
+                  {payWorkerModal.employee.upiVerified && (
+                    <button
+                      type="button"
+                      onClick={() => setPayWorkerModal({ ...payWorkerModal, changeUpi: !payWorkerModal.changeUpi })}
+                      className="text-[10px] font-bold text-sky-600 underline"
+                    >
+                      {payWorkerModal.changeUpi ? t('cancel') : t('payrollPerf.changeUpiLink')}
+                    </button>
+                  )}
+                </div>
+
+                {payWorkerModal.employee.upiVerified && !payWorkerModal.changeUpi ? (
+                  <div className="p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 flex items-center justify-between">
+                    <span className="font-mono font-bold text-emerald-700 dark:text-emerald-300">
+                      {payWorkerModal.employee.upiMasked}
+                    </span>
+                    <span className="text-[10px] font-extrabold text-emerald-600">
+                      {t('payrollPerf.upiVerifiedBadge')}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {!payWorkerModal.employee.upiVerified && (
+                      <p className="text-[11px] text-amber-700 dark:text-amber-300 font-semibold">
+                        {t('payrollPerf.ownerEnterUpiHint')}
+                      </p>
+                    )}
+                    <input
+                      type="text"
+                      value={payWorkerModal.upiVpa}
+                      onChange={(e) => setPayWorkerModal({ ...payWorkerModal, upiVpa: e.target.value })}
+                      placeholder="e.g. name@okaxis or mobile@ybl"
+                      className="w-full p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono"
+                    />
+                    <input
+                      type="text"
+                      value={payWorkerModal.accountHolderName}
+                      onChange={(e) => setPayWorkerModal({ ...payWorkerModal, accountHolderName: e.target.value })}
+                      placeholder={t('payrollPerf.upiHolderLabel')}
+                      className="w-full p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                    />
+                  </div>
+                )}
+              </div>
+
+              <input
+                type="text"
+                value={payWorkerModal.notes}
+                onChange={(e) => setPayWorkerModal({ ...payWorkerModal, notes: e.target.value })}
+                placeholder={t('payrollPerf.payoutNotesPlaceholder')}
+                className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
+              />
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setPayWorkerModal(null)}
+                  className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 font-bold"
+                >
+                  {t('cancel')}
+                </button>
+                {payWorkerModal.upiVpa?.trim() && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleSaveEmployeeUpiOnly}
+                    className="px-3 py-1.5 rounded-xl bg-amber-100 text-amber-900 font-bold"
+                  >
+                    {t('payrollPerf.verifyUpiOnlyBtn')}
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold flex items-center gap-1.5"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>
+                    {t('payrollPerf.confirmPayNowBtn')} ({formatCurrency(payWorkerModal.amount || 0)})
+                  </span>
                 </button>
               </div>
             </form>

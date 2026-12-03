@@ -94,6 +94,7 @@ function signTokenForUser(u) {
 }
 
 async function cleanupTestArtifacts() {
+  const testMonths = [TEST_MONTH, '2099-02'];
   const monthCollections = [
     'employee_monthly_targets',
     'monthly_performance',
@@ -103,19 +104,25 @@ async function cleanupTestArtifacts() {
     'payout_transactions',
     'payroll_batches'
   ];
-  for (const col of monthCollections) {
-    await db.deleteMany(col, { month: TEST_MONTH }).catch(() => {});
+  for (const m of testMonths) {
+    for (const col of monthCollections) {
+      await db.deleteMany(col, { month: m }).catch(() => {});
+    }
+    await db.deleteMany('installation_verifications', { installationMonth: m }).catch(() => {});
+    await db.deleteMany('salary_structures', { month: m }).catch(() => {});
+    await db.deleteMany('account_activity_logs', { month: m }).catch(() => {});
   }
-  await db.deleteMany('installation_verifications', { installationMonth: TEST_MONTH }).catch(() => {});
-  await db.deleteMany('salary_structures', { month: TEST_MONTH }).catch(() => {});
-  await db.deleteMany('account_activity_logs', { month: TEST_MONTH }).catch(() => {});
   await db.deleteMany('settings', { key: 'payout_provider' }).catch(() => {});
   await db.deleteMany('settings', { key: 'payroll_schedule' }).catch(() => {});
 
   // Remove test UPI registrations created during E2E
   const allUpis = await db.find('employee_upi_details');
   for (const u of allUpis || []) {
-    if (String(u.maskedVpa || '').includes('@okaxis') || String(u.providerReference || '').startsWith('SBX-VPA-')) {
+    if (
+      String(u.maskedVpa || '').includes('@okaxis') ||
+      String(u.maskedVpa || '').includes('ownerpay') ||
+      String(u.providerReference || '').startsWith('SBX-VPA-')
+    ) {
       await db.deleteOne('employee_upi_details', { _id: u._id }).catch(() => {});
     }
   }
@@ -124,8 +131,11 @@ async function cleanupTestArtifacts() {
   for (const n of allNotifs || []) {
     if (
       String(n.dedupeKey || '').includes(TEST_MONTH) ||
+      String(n.dedupeKey || '').includes('2099-02') ||
       String(n.metadata?.month || '') === TEST_MONTH ||
+      String(n.metadata?.month || '') === '2099-02' ||
       String(n.title || '').includes(TEST_MONTH) ||
+      String(n.title || '').includes('2099-02') ||
       String(n.type || '') === 'UPI_VERIFIED' ||
       String(n.type || '').includes('WEBHOOK')
     ) {
@@ -529,6 +539,85 @@ async function main() {
       assert.strictEqual(stmtBlock.status, 403);
     });
 
+    await runCheck('5B. Owner Direct Edit Salary Amount (PREVIEW + Persisted) & Single-Worker Pay Now with Owner UPI Entry', async () => {
+      const DIRECT_MONTH = '2099-02';
+      // Ensure clean UPI state for worker2 before single-worker test
+      const w2UpiExisting = await db.findOne('employee_upi_details', { employeeId: worker2.employeeId });
+      if (w2UpiExisting) {
+        await db.deleteOne('employee_upi_details', { _id: w2UpiExisting._id });
+      }
+
+      // RBAC guard: non-admin must receive 403 on owner salary edit / UPI / pay endpoints
+      const [rbEdit, rbUpi, rbPay] = await Promise.all([
+        httpRequest(baseUrl, 'PUT', `/api/payroll-performance/owner/payroll/${worker2.employeeId}/amount`, {
+          token: mgrToken,
+          body: { month: DIRECT_MONTH, newAmount: 18000 }
+        }),
+        httpRequest(baseUrl, 'POST', `/api/payroll-performance/owner/employees/${worker2.employeeId}/upi`, {
+          token: w1Auth.token,
+          body: { upiVpa: 'unauth@okaxis' }
+        }),
+        httpRequest(baseUrl, 'POST', `/api/payroll-performance/owner/payroll/${worker2.employeeId}/pay`, {
+          token: mgrToken,
+          body: { month: DIRECT_MONTH }
+        })
+      ]);
+      assert.strictEqual(rbEdit.status, 403, 'Manager must not edit payroll via Owner endpoint');
+      assert.strictEqual(rbUpi.status, 403, 'Worker must not set another employee UPI via Owner endpoint');
+      assert.strictEqual(rbPay.status, 403, 'Manager must not disburse via Owner endpoint');
+
+      // 1. Edit amount directly on a PREVIEW row (below default ₹15,000 e.g. ₹12,500)
+      const lowerEditRes = await httpRequest(baseUrl, 'PUT', `/api/payroll-performance/owner/payroll/${worker2.employeeId}/amount`, {
+        token: adminToken,
+        body: { month: DIRECT_MONTH, newAmount: 12500, reason: 'Half-month prorated custom amount' }
+      });
+      assert.strictEqual(lowerEditRes.status, 200);
+      assert.strictEqual(lowerEditRes.data.payroll.finalPayableSalary, 12500);
+
+      // 2. Raise amount directly to ₹18,250 and confirm persistence across approveAndPay draft generation
+      const raiseEditRes = await httpRequest(baseUrl, 'PUT', `/api/payroll-performance/owner/payroll/${worker2.employeeId}/amount`, {
+        token: adminToken,
+        body: { month: DIRECT_MONTH, newAmount: 18250, reason: 'Owner performance raise' }
+      });
+      assert.strictEqual(raiseEditRes.status, 200);
+      assert.strictEqual(raiseEditRes.data.payroll.finalPayableSalary, 18250);
+
+      // 3. Attempting single-worker Pay Now without verified UPI returns helpful requiresUpi: true (400)
+      const missingUpiPay = await httpRequest(baseUrl, 'POST', `/api/payroll-performance/owner/payroll/${worker2.employeeId}/pay`, {
+        token: adminToken,
+        body: { month: DIRECT_MONTH }
+      });
+      assert.strictEqual(missingUpiPay.status, 400);
+      assert.strictEqual(missingUpiPay.data.requiresUpi, true);
+
+      // 4. Owner supplies valid UPI ID inside Pay Now and disburses exact edited amount ₹18,250 immediately
+      const singlePayOk = await httpRequest(baseUrl, 'POST', `/api/payroll-performance/owner/payroll/${worker2.employeeId}/pay`, {
+        token: adminToken,
+        body: {
+          month: DIRECT_MONTH,
+          upiVpa: 'ownerpay.worker2@okaxis',
+          accountHolderName: worker2.fullName,
+          approvalNotes: 'Single worker direct Owner payout'
+        }
+      });
+      assert.strictEqual(singlePayOk.status, 200, `Single pay should succeed, got: ${JSON.stringify(singlePayOk.data)}`);
+      assert.strictEqual(singlePayOk.data.summary.paidCount, 1);
+      assert.strictEqual(singlePayOk.data.summary.totalDisbursed, 18250);
+
+      // 5. Duplicate single-worker Pay Now must be blocked (409) & Paid amount cannot be altered (409)
+      const dupSinglePay = await httpRequest(baseUrl, 'POST', `/api/payroll-performance/owner/payroll/${worker2.employeeId}/pay`, {
+        token: adminToken,
+        body: { month: DIRECT_MONTH }
+      });
+      assert.strictEqual(dupSinglePay.status, 409);
+
+      const postPaidEdit = await httpRequest(baseUrl, 'PUT', `/api/payroll-performance/owner/payroll/${worker2.employeeId}/amount`, {
+        token: adminToken,
+        body: { month: DIRECT_MONTH, newAmount: 19000 }
+      });
+      assert.strictEqual(postPaidEdit.status, 409, 'Paid payroll must lock against post-payment edits');
+    });
+
     // ─── 6. Notifications & ExcelJS Export ──────────────────────────────────
     await runCheck('6. All automatic notification events & valid .xlsx Excel export', async () => {
       const [w1Notifs, mgrNotifs, ownerNotifs] = await Promise.all([
@@ -705,11 +794,13 @@ async function main() {
       const ownerUi = await psend('Runtime.evaluate', {
         expression: `({
           textOk: document.body.innerText.includes('Automated Payroll & UPI Payments') && document.body.innerText.includes('Approve & Pay Monthly Salaries'),
+          hasRowActionBtns: document.body.innerText.includes('Edit Amount') && document.body.innerText.includes('Pay Now'),
           overflowOk: document.documentElement.scrollWidth <= window.innerWidth + 4
         })`,
         returnByValue: true
       });
       assert.strictEqual(ownerUi.result.value.textOk, true, 'Owner Automated Payroll heading & button must render');
+      assert.strictEqual(ownerUi.result.value.hasRowActionBtns, true, 'Owner rows must render Edit Amount and Pay Now buttons');
       assert.strictEqual(ownerUi.result.value.overflowOk, true, 'Mobile 390px must have zero horizontal overflow');
       assert.strictEqual(runtimeExceptions.length, 0, `Zero JS runtime errors expected, got: ${JSON.stringify(runtimeExceptions)}`);
     });
