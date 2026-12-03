@@ -318,7 +318,7 @@ export default function Layout({ children }) {
 
       {/* SIDEBAR COMPONENT */}
       <aside 
-        className={`fixed inset-y-0 left-0 z-50 flex flex-col w-64 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B132B] transition-transform duration-300 ease-out lg:translate-x-0 lg:static lg:z-0 ${
+        className={`fixed inset-y-0 left-0 z-50 flex flex-col w-64 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B132B] transition-transform duration-300 ease-out lg:translate-x-0 lg:sticky lg:top-0 lg:h-screen lg:shrink-0 lg:z-0 ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >

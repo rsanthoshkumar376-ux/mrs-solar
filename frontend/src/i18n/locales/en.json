@@ -1415,7 +1415,19 @@
     "upiRequiredMsg": "Please enter a valid UPI ID (e.g. name@okaxis) before paying.",
     "payoutNotesPlaceholder": "Optional payment note / reference...",
     "verifyUpiOnlyBtn": "Save UPI Only",
-    "confirmPayNowBtn": "Confirm & Pay"
+    "confirmPayNowBtn": "Confirm & Pay",
+    "searchEmployeesPlaceholder": "Search employee name or ID...",
+    "filterAll": "All",
+    "filterManagers": "Managers",
+    "filterWorkers": "Workers",
+    "filterUnpaid": "Unpaid",
+    "filterPaid": "Paid",
+    "perfBreakdownCol": "Target & Pay Breakdown",
+    "upiAndStatusCol": "UPI & Status",
+    "addUpiAction": "+ Add UPI",
+    "lockShortBtn": "Lock",
+    "adjustShortBtn": "+ Adj",
+    "noEmployeesMatchFilter": "No employees match the selected filter."
   },
   "recruitment": {
     "bannerTag": "Careers at MRS SOLAR",

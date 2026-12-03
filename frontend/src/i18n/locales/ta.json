@@ -1415,7 +1415,19 @@
     "upiRequiredMsg": "செலுத்துவதற்கு முன் சரியான UPI ID (எ.கா. name@okaxis) உள்ளிடவும்.",
     "payoutNotesPlaceholder": "விருப்பமான கட்டண குறிப்பு...",
     "verifyUpiOnlyBtn": "UPI மட்டும் சேமி",
-    "confirmPayNowBtn": "உறுதி செய்து செலுத்து"
+    "confirmPayNowBtn": "உறுதி செய்து செலுத்து",
+    "searchEmployeesPlaceholder": "பணியாளர் பெயர் அல்லது ID தேடுக...",
+    "filterAll": "அனைவரும்",
+    "filterManagers": "மேலாளர்கள்",
+    "filterWorkers": "பணியாளர்கள்",
+    "filterUnpaid": "நிலுவை",
+    "filterPaid": "செலுத்தியது",
+    "perfBreakdownCol": "இலக்கு & சம்பள விவரம்",
+    "upiAndStatusCol": "UPI & நிலை",
+    "addUpiAction": "+ UPI சேர்",
+    "lockShortBtn": "பூட்டு",
+    "adjustShortBtn": "+ திருத்தம்",
+    "noEmployeesMatchFilter": "தேர்ந்தெடுத்த வடிகட்டலுக்குப் பொருந்தும் பணியாளர்கள் இல்லை."
   },
   "recruitment": {
     "bannerTag": "MRS SOLAR வேலை வாய்ப்புகள்",

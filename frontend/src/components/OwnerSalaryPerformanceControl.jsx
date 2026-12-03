@@ -12,6 +12,7 @@ import {
   Lock,
   RefreshCw,
   RotateCw,
+  Search,
   Send,
   Settings2,
   ShieldCheck,
@@ -44,6 +45,8 @@ export default function OwnerSalaryPerformanceControl() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
+  const [payrollSearch, setPayrollSearch] = useState('');
+  const [payrollFilter, setPayrollFilter] = useState('all'); // 'all' | 'manager' | 'worker' | 'unpaid' | 'paid'
 
   // Structure config state
   const [cfgForm, setCfgForm] = useState({
@@ -494,6 +497,19 @@ export default function OwnerSalaryPerformanceControl() {
   const summary = data?.summary || {};
   const allEmployees = [...(data?.managers || []), ...(data?.workers || [])];
   const pendingAdjustments = (data?.adjustments || []).filter((a) => a.status === 'Pending');
+  const searchTerm = payrollSearch.trim().toLowerCase();
+  const filteredEmployees = allEmployees.filter((emp) => {
+    const pay = emp.payroll || {};
+    if (payrollFilter === 'manager' && emp.role !== 'manager') return false;
+    if (payrollFilter === 'worker' && emp.role !== 'worker') return false;
+    if (payrollFilter === 'paid' && pay.paymentStatus !== 'Paid') return false;
+    if (payrollFilter === 'unpaid' && pay.paymentStatus === 'Paid') return false;
+    if (searchTerm) {
+      const hay = `${emp.fullName || ''} ${emp.employeeId || ''} ${emp.managerName || ''}`.toLowerCase();
+      if (!hay.includes(searchTerm)) return false;
+    }
+    return true;
+  });
 
   return (
     <div className="space-y-6" data-testid="owner-salary-performance-control">
@@ -692,164 +708,320 @@ export default function OwnerSalaryPerformanceControl() {
             </div>
           )}
 
-          <div className="p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-x-auto">
-            <table className="w-full text-xs text-left min-w-[920px]">
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
-                  <th className="py-2 pr-3">{t('payrollPerf.employeeCol')}</th>
-                  <th className="py-2 pr-3">{t('payrollPerf.roleCol')}</th>
-                  <th className="py-2 pr-3">{t('payrollPerf.targetCol')} / {t('payrollPerf.completedCol')}</th>
-                  <th className="py-2 pr-3">{t('payrollPerf.fixedMonthlyWages')}</th>
-                  <th className="py-2 pr-3">{t('payrollPerf.performanceIncentive')}</th>
-                  <th className="py-2 pr-3">{t('payrollPerf.adjustmentsCol')}</th>
-                  <th className="py-2 pr-3">{t('payrollPerf.upiStatusCol')}</th>
-                  <th className="py-2 pr-3">{t('payrollPerf.netPayableCol')}</th>
-                  <th className="py-2 pr-3">{t('payrollPerf.paymentStatusLabel')}</th>
-                  <th className="py-2">{t('payrollPerf.actionsCol')}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {allEmployees.map((emp) => {
-                  const pay = emp.payroll || {};
-                  const isPersisted = pay.payrollId && !String(pay.payrollId).startsWith('PREVIEW-');
-                  return (
-                    <tr key={emp.employeeId} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                      <td className="py-3 pr-3">
-                        <div className="font-bold text-[#0B132B] dark:text-white">{emp.fullName}</div>
-                        <div className="text-[10px] text-slate-400 font-mono">
-                          {emp.employeeId} {emp.managerName ? `• Mgr: ${emp.managerName}` : ''}
+          <div className="p-4 sm:p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
+            {/* Search & Role/Status Filter Bar */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="relative flex-1 max-w-xs">
+                <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                <input
+                  type="text"
+                  value={payrollSearch}
+                  onChange={(e) => setPayrollSearch(e.target.value)}
+                  placeholder={t('payrollPerf.searchEmployeesPlaceholder')}
+                  className="w-full pl-8 pr-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-800 dark:text-white placeholder-slate-400 focus:outline-none focus:border-[#FFB703]"
+                />
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap text-[11px] font-bold">
+                {[
+                  { id: 'all', label: `${t('payrollPerf.filterAll')} (${allEmployees.length})` },
+                  { id: 'manager', label: `${t('payrollPerf.filterManagers')} (${(data?.managers || []).length})` },
+                  { id: 'worker', label: `${t('payrollPerf.filterWorkers')} (${(data?.workers || []).length})` },
+                  { id: 'unpaid', label: t('payrollPerf.filterUnpaid') },
+                  { id: 'paid', label: t('payrollPerf.filterPaid') }
+                ].map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setPayrollFilter(f.id)}
+                    className={`px-2.5 py-1.5 rounded-lg transition-colors ${
+                      payrollFilter === f.id
+                        ? 'bg-[#0B132B] text-[#FFB703]'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {filteredEmployees.length === 0 ? (
+              <div className="py-10 text-center text-xs text-slate-500">
+                {t('payrollPerf.noEmployeesMatchFilter')}
+              </div>
+            ) : (
+              <>
+                {/* Desktop & Tablet Clean 5-Column Layout (zero horizontal clipping) */}
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full text-xs text-left">
+                    <thead>
+                      <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 uppercase tracking-wide">
+                        <th className="py-2.5 pr-3">{t('payrollPerf.employeeCol')}</th>
+                        <th className="py-2.5 pr-3">{t('payrollPerf.perfBreakdownCol')}</th>
+                        <th className="py-2.5 pr-3">{t('payrollPerf.upiAndStatusCol')}</th>
+                        <th className="py-2.5 pr-3">{t('payrollPerf.netPayableCol')}</th>
+                        <th className="py-2.5 text-right">{t('payrollPerf.actionsCol')}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                      {filteredEmployees.map((emp) => {
+                        const pay = emp.payroll || {};
+                        const isPersisted = pay.payrollId && !String(pay.payrollId).startsWith('PREVIEW-');
+                        const isSettledOrProcessing = pay.paymentStatus === 'Paid' || pay.paymentStatus === 'Payment Processing';
+                        const isOverridden = pay.ownerAmountOverride !== null && pay.ownerAmountOverride !== undefined;
+                        return (
+                          <tr key={emp.employeeId} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/35 transition-colors">
+                            <td className="py-3.5 pr-3 align-top">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-bold text-[13px] text-[#0B132B] dark:text-white">{emp.fullName}</span>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase ${
+                                    emp.role === 'manager'
+                                      ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                      : 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                                  }`}
+                                >
+                                  {emp.role}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-400 font-mono mt-0.5">
+                                {emp.employeeId}{emp.managerName ? ` • Mgr: ${emp.managerName}` : ''}
+                              </div>
+                            </td>
+
+                            <td className="py-3.5 pr-3 align-top">
+                              <div className="font-semibold text-slate-800 dark:text-slate-200">
+                                <strong>{pay.completedPanels ?? emp.targetRecord?.completedPanels ?? 0}</strong> /{' '}
+                                {pay.targetPanels ?? emp.targetRecord?.effectiveTargetPanels ?? 0} panels{' '}
+                                <span className="text-[11px] text-slate-500">
+                                  ({Number(pay.achievementPct ?? 0).toFixed(1)}%)
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 whitespace-nowrap">
+                                Base {formatCurrency(pay.earnedFixedWages ?? 0)} • Bonus{' '}
+                                <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                                  +{formatCurrency(pay.performanceIncentive ?? 0)}
+                                </span>
+                                {(Number(pay.approvedAdditionsTotal || 0) > 0 || Number(pay.approvedDeductionsApplied || 0) > 0) && (
+                                  <>
+                                    {' '}• Adj{' '}
+                                    <span className="text-sky-600 dark:text-sky-400">+{formatCurrency(pay.approvedAdditionsTotal ?? 0)}</span>
+                                    /<span className="text-rose-600 dark:text-rose-400">-{formatCurrency(pay.approvedDeductionsApplied ?? 0)}</span>
+                                  </>
+                                )}
+                              </div>
+                            </td>
+
+                            <td className="py-3.5 pr-3 align-top space-y-1.5">
+                              <div>
+                                <span
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                    pay.paymentStatus === 'Paid'
+                                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                      : pay.paymentStatus === 'Failed' || pay.paymentStatus === 'Reversed'
+                                        ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+                                        : pay.isLocked
+                                          ? 'bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300'
+                                          : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                                  }`}
+                                >
+                                  {pay.isLocked && <Lock className="w-2.5 h-2.5" />}
+                                  <span>{pay.paymentStatus || pay.approvalStatus}</span>
+                                </span>
+                              </div>
+                              <div>
+                                <button
+                                  type="button"
+                                  disabled={busy || isSettledOrProcessing}
+                                  onClick={() => openPayWorkerModal(emp, { changeUpi: true })}
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold transition-colors ${
+                                    emp.upiVerified
+                                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25 font-mono'
+                                      : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 hover:bg-amber-500/25'
+                                  }`}
+                                >
+                                  {emp.upiVerified ? emp.upiMasked : `${t('payrollPerf.missingLabel')} • ${t('payrollPerf.addUpiAction')}`}
+                                </button>
+                              </div>
+                              {pay.upiTransactionRef && (
+                                <div className="text-[10px] font-mono text-slate-400">{pay.upiTransactionRef}</div>
+                              )}
+                            </td>
+
+                            <td className="py-3.5 pr-3 align-top whitespace-nowrap">
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-sm font-black text-[#0B132B] dark:text-white tabular-nums">
+                                  {formatCurrency(pay.finalPayableSalary ?? 0)}
+                                </span>
+                                {isOverridden && (
+                                  <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-600 dark:text-sky-300 text-[9px] font-bold">
+                                    Edited
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+
+                            <td className="py-3.5 align-top text-right">
+                              {!isSettledOrProcessing ? (
+                                <div className="flex flex-col items-end gap-1.5">
+                                  <div className="flex items-center justify-end gap-1.5">
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => openEditAmountModal(emp)}
+                                      className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap"
+                                    >
+                                      <Edit3 className="w-3 h-3" />
+                                      <span>{t('payrollPerf.editAmountBtn')}</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => openPayWorkerModal(emp)}
+                                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-extrabold inline-flex items-center gap-1 whitespace-nowrap shadow-sm"
+                                    >
+                                      <CreditCard className="w-3 h-3" />
+                                      <span>
+                                        {pay.paymentStatus === 'Failed' || pay.paymentStatus === 'Reversed'
+                                          ? t('payrollPerf.retryPayoutBtn')
+                                          : t('payrollPerf.payNowBtn')}
+                                      </span>
+                                    </button>
+                                  </div>
+                                  {isPersisted && (
+                                    <div className="flex items-center justify-end gap-1.5">
+                                      {!pay.isLocked ? (
+                                        <>
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setAdjTargetPayroll(pay);
+                                              setIsPostLockMode(false);
+                                            }}
+                                            className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 text-[10px] font-semibold hover:text-slate-900 dark:hover:text-white whitespace-nowrap"
+                                          >
+                                            {t('payrollPerf.adjustBtn')}
+                                          </button>
+                                          <button
+                                            type="button"
+                                            disabled={busy}
+                                            onClick={() => handleApproveAndLockPayroll(pay.payrollId)}
+                                            className="px-2 py-0.5 rounded-md bg-[#0B132B] border border-[#FFB703]/40 text-[#FFB703] text-[10px] font-bold whitespace-nowrap"
+                                          >
+                                            {t('payrollPerf.approveLockBtn')}
+                                          </button>
+                                        </>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setAdjTargetPayroll(pay);
+                                            setIsPostLockMode(true);
+                                          }}
+                                          className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-semibold whitespace-nowrap"
+                                        >
+                                          {t('payrollPerf.postLockCorrectBtn')}
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 text-[11px] font-extrabold">
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  <span>{pay.upiTransactionRef || pay.paymentStatus}</span>
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Mobile Clean Card Stack (< 768px) */}
+                <div className="md:hidden space-y-3">
+                  {filteredEmployees.map((emp) => {
+                    const pay = emp.payroll || {};
+                    const isPersisted = pay.payrollId && !String(pay.payrollId).startsWith('PREVIEW-');
+                    const isSettledOrProcessing = pay.paymentStatus === 'Paid' || pay.paymentStatus === 'Payment Processing';
+                    return (
+                      <div
+                        key={emp.employeeId}
+                        className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2.5 text-xs"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="font-bold text-sm text-[#0B132B] dark:text-white">{emp.fullName}</div>
+                            <div className="text-[11px] text-slate-400 font-mono">
+                              {emp.employeeId} • {emp.role?.toUpperCase()}
+                            </div>
+                          </div>
+                          <div className="text-right">
+                            <div className="text-sm font-black text-[#0B132B] dark:text-white">
+                              {formatCurrency(pay.finalPayableSalary ?? 0)}
+                            </div>
+                            <span className="text-[10px] font-bold text-slate-500">{pay.paymentStatus || pay.approvalStatus}</span>
+                          </div>
                         </div>
-                      </td>
-                      <td className="py-3 pr-3 uppercase text-[10px] font-black">{emp.role}</td>
-                      <td className="py-3 pr-3">
-                        <strong>{pay.completedPanels ?? emp.targetRecord?.completedPanels ?? 0}</strong> /{' '}
-                        {pay.targetPanels ?? emp.targetRecord?.effectiveTargetPanels ?? 0}{' '}
-                        <span className="text-[10px] text-slate-500">
-                          ({Number(pay.achievementPct ?? 0).toFixed(1)}%)
-                        </span>
-                      </td>
-                      <td className="py-3 pr-3 font-semibold">{formatCurrency(pay.earnedFixedWages ?? 0)}</td>
-                      <td className="py-3 pr-3 font-bold text-emerald-600">+{formatCurrency(pay.performanceIncentive ?? 0)}</td>
-                      <td className="py-3 pr-3">
-                        <span className="text-blue-600 font-semibold">+{formatCurrency(pay.approvedAdditionsTotal ?? 0)}</span>{' '}
-                        /{' '}
-                        <span className="text-rose-600 font-semibold">-{formatCurrency(pay.approvedDeductionsApplied ?? 0)}</span>
-                      </td>
-                      <td className="py-3 pr-3">
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                            emp.upiVerified ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-700'
-                          }`}
-                        >
-                          {emp.upiVerified ? emp.upiMasked : t('payrollPerf.missingLabel')}
-                        </span>
-                      </td>
-                      <td className="py-3 pr-3 font-black text-[#0B132B] dark:text-white">
-                        {formatCurrency(pay.finalPayableSalary ?? 0)}
-                      </td>
-                      <td className="py-3 pr-3">
-                        <span
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                            pay.paymentStatus === 'Paid'
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : pay.paymentStatus === 'Failed' || pay.paymentStatus === 'Reversed'
-                                ? 'bg-rose-100 text-rose-800'
-                                : pay.isLocked
-                                  ? 'bg-blue-100 text-blue-800'
-                                  : 'bg-amber-100 text-amber-800'
-                          }`}
-                        >
-                          {pay.isLocked && <Lock className="w-3 h-3" />}
-                          <span>{pay.paymentStatus || pay.approvalStatus}</span>
-                        </span>
-                        {pay.upiTransactionRef && (
-                          <div className="text-[10px] font-mono text-slate-400 mt-0.5">{pay.upiTransactionRef}</div>
-                        )}
-                      </td>
-                      <td className="py-3 space-x-1.5 whitespace-nowrap">
-                        {isPersisted && !pay.isLocked && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setAdjTargetPayroll(pay);
-                                setIsPostLockMode(false);
-                              }}
-                              className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-[10px] font-bold"
-                            >
-                              {t('payrollPerf.adjustBtn')}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => handleApproveAndLockPayroll(pay.payrollId)}
-                              className="px-2.5 py-1 rounded-lg bg-[#0B132B] text-[#FFB703] text-[10px] font-extrabold"
-                            >
-                              {t('payrollPerf.approveLockBtn')}
-                            </button>
-                          </>
-                        )}
-                        {isPersisted && pay.isLocked && (
+
+                        <div className="flex items-center justify-between text-[11px] text-slate-500">
+                          <span>
+                            {pay.completedPanels ?? 0}/{pay.targetPanels ?? 0} panels ({Number(pay.achievementPct ?? 0).toFixed(1)}%)
+                          </span>
                           <button
                             type="button"
-                            onClick={() => {
-                              setAdjTargetPayroll(pay);
-                              setIsPostLockMode(true);
-                            }}
-                            className="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-800 text-[10px] font-bold"
+                            disabled={busy || isSettledOrProcessing}
+                            onClick={() => openPayWorkerModal(emp, { changeUpi: true })}
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              emp.upiVerified ? 'bg-emerald-500/15 text-emerald-400 font-mono' : 'bg-amber-500/15 text-amber-400'
+                            }`}
                           >
-                            {t('payrollPerf.postLockCorrectBtn')}
+                            {emp.upiVerified ? emp.upiMasked : t('payrollPerf.addUpiAction')}
                           </button>
-                        )}
-                        {pay.paymentStatus !== 'Paid' && pay.paymentStatus !== 'Payment Processing' && (
-                          <>
+                        </div>
+
+                        {!isSettledOrProcessing && (
+                          <div className="flex flex-wrap items-center gap-2 pt-1">
                             <button
                               type="button"
                               disabled={busy}
                               onClick={() => openEditAmountModal(emp)}
-                              className="px-2.5 py-1 rounded-lg bg-sky-100 text-sky-800 dark:bg-sky-900/40 dark:text-sky-300 text-[10px] font-bold inline-flex items-center gap-1"
+                              className="flex-1 py-1.5 px-2.5 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-white font-bold inline-flex items-center justify-center gap-1"
                             >
                               <Edit3 className="w-3 h-3" />
                               <span>{t('payrollPerf.editAmountBtn')}</span>
                             </button>
-                            {!emp.upiVerified && (
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() => openPayWorkerModal(emp, { changeUpi: true })}
-                                className="px-2 py-1 rounded-lg bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 text-[10px] font-bold inline-flex items-center gap-1"
-                              >
-                                <Smartphone className="w-3 h-3" />
-                                <span>{t('payrollPerf.setUpiBtn')}</span>
-                              </button>
-                            )}
                             <button
                               type="button"
                               disabled={busy}
                               onClick={() => openPayWorkerModal(emp)}
-                              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-extrabold inline-flex items-center gap-1"
+                              className="flex-1 py-1.5 px-2.5 rounded-xl bg-emerald-600 text-white font-extrabold inline-flex items-center justify-center gap-1"
                             >
                               <CreditCard className="w-3 h-3" />
-                              <span>
-                                {pay.paymentStatus === 'Failed' || pay.paymentStatus === 'Reversed'
-                                  ? t('payrollPerf.retryPayoutBtn')
-                                  : t('payrollPerf.payNowBtn')}
-                              </span>
+                              <span>{t('payrollPerf.payNowBtn')}</span>
                             </button>
-                          </>
+                            {isPersisted && !pay.isLocked && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAdjTargetPayroll(pay);
+                                  setIsPostLockMode(false);
+                                }}
+                                className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-[10px] font-bold"
+                              >
+                                {t('payrollPerf.adjustBtn')}
+                              </button>
+                            )}
+                          </div>
                         )}
-                        {pay.paymentStatus === 'Paid' && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-100 text-emerald-700 text-[10px] font-extrabold">
-                            <CheckCircle2 className="w-3 h-3" />
-                            <span>{pay.upiTransactionRef || 'Paid'}</span>
-                          </span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}

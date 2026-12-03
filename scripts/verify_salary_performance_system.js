@@ -120,6 +120,9 @@ async function cleanupTestArtifacts() {
   for (const u of allUpis || []) {
     if (
       String(u.maskedVpa || '').includes('@okaxis') ||
+      String(u.maskedVpa || '').includes('@okhdfcbank') ||
+      String(u.maskedVpa || '').includes('@oksbi') ||
+      String(u.maskedVpa || '').includes('@okicici') ||
       String(u.maskedVpa || '').includes('ownerpay') ||
       String(u.providerReference || '').startsWith('SBX-VPA-')
     ) {
