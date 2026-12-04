@@ -34,6 +34,7 @@ const OperationsMapPanel = React.lazy(() => import('../../components/OperationsM
 const ExcelReportsCenter = React.lazy(() => import('../../components/ExcelReportsCenter.jsx'));
 const ManagerTeamPerformancePanel = React.lazy(() => import('../../components/ManagerTeamPerformancePanel.jsx'));
 const WorkerRecruitmentPanel = React.lazy(() => import('../../components/WorkerRecruitmentPanel.jsx'));
+const ManagerEmiTrackingPanel = React.lazy(() => import('../../components/ManagerEmiTrackingPanel.jsx'));
 
 export default function ManagerDashboard() {
   const { user } = useAuth();
@@ -971,6 +972,17 @@ export default function ManagerDashboard() {
               </table>
             </div>
           </div>
+
+          {/* SMART EMI TRACKING & COLLECTION REPORTS (READ-ONLY ON RATES, MAX 20% P.A.) */}
+          <React.Suspense
+            fallback={
+              <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-bold text-slate-500 text-center">
+                Loading Customer EMI Tracking & Collection Reports...
+              </div>
+            }
+          >
+            <ManagerEmiTrackingPanel lang={lang} />
+          </React.Suspense>
 
         </div>
       )}

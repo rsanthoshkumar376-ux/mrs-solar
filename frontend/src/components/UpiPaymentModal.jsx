@@ -129,6 +129,7 @@ export default function UpiPaymentModal({
           lateFeePaid: emi.lateFee || 0,
           paymentDate: new Date().toISOString().split('T')[0],
           paymentMode: 'UPI',
+          utrNumber: cleanUtr,
           referenceNumber: cleanUtr,
           remarks: `UPI Payment verified with UTR ${cleanUtr}`
         });
@@ -136,10 +137,12 @@ export default function UpiPaymentModal({
         if (onPaymentSubmitted) onPaymentSubmitted();
         setTimeout(() => onClose(), 1500);
       } else {
-        // Customer submitting UTR for approval
+        // Customer submitting UTR for verification (never marks Paid automatically)
         await api.post('/customer/submit-utr', {
           emiNumber: emi.emiNumber,
-          utr: cleanUtr
+          utrNumber: cleanUtr,
+          amount: totalAmountNum,
+          paymentReference: `MRS-${customer?.customerId || 'CUST'}-E${emi.emiNumber}`
         });
         setUtrSuccess(true);
         if (onPaymentSubmitted) onPaymentSubmitted();
@@ -431,9 +434,9 @@ export default function UpiPaymentModal({
             <form onSubmit={handleSubmitUtr} className="space-y-2.5">
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1">
-                  {mode === 'admin' 
+                    {mode === 'admin' 
                     ? (lang === 'ta' ? 'கட்டண UTR / குறிப்பு எண் உள்ளிடவும்:' : 'Enter 12-Digit UPI UTR to Verify & Mark Paid:')
-                    : (lang === 'ta' ? 'பணம் செலுத்திய பின் 12-இலக்க UTR எண் உள்ளிடவும்:' : 'After Payment, Enter 12-Digit UPI UTR / Reference No:')}
+                    : (lang === 'ta' ? 'பணம் செலுத்திய பின் 12-இலக்க UTR எண் உள்ளிடவும் (சரிபார்ப்பிற்குப் பிறகே Paid என மாறும்):' : `Enter UTR / Bank Transfer Ref (Ref: MRS-${customer?.customerId || 'CUST'}-E${emi.emiNumber} — Owner verification required):`)}
                 </label>
                 <div className="flex gap-2">
                   <input

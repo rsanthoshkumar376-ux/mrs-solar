@@ -150,7 +150,8 @@ export const adminCustomerCreateSchema = z
     warrantyDetails: optStr('Warranty details', { max: 500 }),
     loanAmount: reqNum('Loan amount', { gt: 0, max: 100000000 }),
     downPayment: optNum('Down payment', { min: 0, max: 100000000 }),
-    interestRate: reqNum('Monthly interest rate (%)', { min: 0, max: 60 }),
+    interestRate: reqNum('Interest rate (%)', { min: 0, max: 20 }),
+    interestRateType: enumField(['annual', 'monthly'], 'Interest rate type must be annual or monthly').optional(),
     emiDuration: reqNum('EMI tenure (months)', { min: 1, max: 120, int: true }),
     loanStartDate: optIsoDate('Loan start date'),
     referralCode: optStr('Referral code', { max: 60 }),
@@ -616,13 +617,29 @@ export const partPrepaymentSchema = z
   })
   .passthrough();
 
-export const customerSubmitUtrSchema = z
-  .object({
-    emiNumber: reqNum('EMI number', { min: 1, max: 120, int: true }),
-    utrNumber: utrReqSchema,
-    amount: optNum('Paid amount', { gt: 0, max: 50000000 })
-  })
-  .passthrough();
+export const customerSubmitUtrSchema = z.preprocess(
+  (val) => {
+    if (!val || typeof val !== 'object') return val;
+    const next = { ...val };
+    if (next.utrNumber === undefined && next.utr !== undefined) {
+      next.utrNumber = next.utr;
+    }
+    return next;
+  },
+  z
+    .object({
+      emiNumber: reqNum('EMI number', { min: 1, max: 120, int: true }),
+      utrNumber: utrReqSchema,
+      amount: optNum('Paid amount', { gt: 0, max: 50000000 }),
+      paymentApp: enumField(
+        ['Google Pay', 'PhonePe', 'Paytm', 'UPI', 'Bank Transfer', 'Manual Bank Transfer'],
+        'Payment app must be Google Pay, PhonePe, Paytm, UPI, or Bank Transfer'
+      ).optional(),
+      paymentReference: optStr('Payment reference', { max: 120 }),
+      notes: optStr('Payment notes', { max: 500 })
+    })
+    .passthrough()
+);
 
 export const customerAutopaySchema = z
   .object({
@@ -726,3 +743,131 @@ export const routeIdParamSchema = z.object({
     'Record ID contains invalid characters'
   )
 });
+
+// ─── 10. Smart EMI & Solar Loan Management Schemas ─────────────────────────
+
+const annualInterestRateSchema = reqNum('Annual interest rate (%)', { min: 0, max: 20 });
+const smartEmiDurationSchema = z.preprocess(
+  (v) => (v === '' || v === undefined || v === null ? v : Number(v)),
+  z
+    .number({
+      error: () => 'Loan duration must be one of 6, 12, 18, 24, 36, 48, or 60 months'
+    })
+    .int()
+    .refine(
+      (n) => [6, 12, 18, 24, 36, 48, 60].includes(n),
+      'Loan duration must be 6, 12, 18, 24, 36, 48, or 60 months'
+    )
+);
+
+export const emiCalculateSchema = z
+  .object({
+    solarCost: optNum('Solar installation cost', { min: 0, max: 100000000 }),
+    downPayment: optNum('Down payment', { min: 0, max: 100000000 }),
+    loanAmount: optNum('Loan amount', { min: 0, max: 100000000 }),
+    annualInterestRate: annualInterestRateSchema,
+    emiDuration: smartEmiDurationSchema,
+    startDate: optIsoDate('Loan start date')
+  })
+  .passthrough()
+  .superRefine((data, ctx) => {
+    const cost = Number(data.solarCost || 0);
+    const down = Number(data.downPayment || 0);
+    const loan = data.loanAmount !== undefined ? Number(data.loanAmount) : Math.max(0, cost - down);
+    if (down > cost && cost > 0) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['downPayment'],
+        message: 'Down payment cannot exceed solar installation cost'
+      });
+    }
+    if (!Number.isFinite(loan) || loan <= 0) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['loanAmount'],
+        message: 'Loan principal amount must be greater than ₹0'
+      });
+    }
+  });
+
+export const ownerEmiSettingsSchema = z
+  .object({
+    defaultAnnualInterestRate: annualInterestRateSchema,
+    maxAnnualInterestRate: reqNum('Maximum annual interest rate (%)', { min: 0, max: 20 }).optional(),
+    allowedDurations: z.array(smartEmiDurationSchema).min(1).max(7).optional(),
+    lateFeePercentPerDay: optNum('Late fee % per day', { min: 0, max: 5 }),
+    gracePeriodDays: optNum('Grace period days', { min: 0, max: 15, int: true }),
+    autoRemindersEnabled: optBool(true)
+  })
+  .passthrough();
+
+export const loanApplicationCreateSchema = z
+  .object({
+    solarCost: reqNum('Solar installation cost', { gt: 0, max: 100000000 }),
+    downPayment: optNum('Down payment', { min: 0, max: 100000000 }),
+    loanAmount: optNum('Loan amount', { gt: 0, max: 100000000 }),
+    annualInterestRate: annualInterestRateSchema,
+    emiDuration: smartEmiDurationSchema,
+    preferredStartDate: optIsoDate('Preferred start date'),
+    customerAgreed: z.preprocess(
+      (v) => v === true || v === 'true' || v === 1 || v === '1',
+      z.literal(true, {
+        error: () => 'Customer must review the interest rate and total repayment and agree before submitting'
+      })
+    ),
+    remarks: optStr('Application notes', { max: 1000 })
+  })
+  .passthrough()
+  .superRefine((data, ctx) => {
+    if (Number(data.downPayment || 0) >= Number(data.solarCost)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['downPayment'],
+        message: 'Down payment must be less than total solar installation cost'
+      });
+    }
+  });
+
+export const ownerLoanApplicationDecisionSchema = z
+  .object({
+    decision: enumField(['approve', 'reject'], 'Decision must be approve or reject'),
+    annualInterestRate: optNum('Annual interest rate (%)', { min: 0, max: 20 }),
+    downPayment: optNum('Down payment', { min: 0, max: 100000000 }),
+    emiDuration: smartEmiDurationSchema.optional(),
+    startDate: optIsoDate('Loan start date'),
+    reviewNotes: optStr('Owner review notes', { max: 1000 })
+  })
+  .passthrough();
+
+export const ownerAdjustLoanTermsSchema = z
+  .object({
+    annualInterestRate: annualInterestRateSchema,
+    downPayment: optNum('Down payment', { min: 0, max: 100000000 }),
+    loanAmount: optNum('Loan amount', { gt: 0, max: 100000000 }),
+    emiDuration: smartEmiDurationSchema,
+    customerAgreed: optBool(false),
+    agreementReference: optStr('Customer agreement reference', { max: 200 }),
+    reason: reqStr('Authorization reason', { min: 5, max: 1000 }),
+    startDate: optIsoDate('Effective start date')
+  })
+  .passthrough();
+
+export const ownerRejectUtrSchema = z
+  .object({
+    customerId: reqStr('Customer ID', { min: 2, max: 60 }),
+    emiNumber: reqNum('EMI number', { min: 1, max: 120, int: true }),
+    utrNumber: optStr('UTR number', { max: 35 }),
+    reason: reqStr('Rejection reason', { min: 3, max: 500 })
+  })
+  .passthrough();
+
+export const customerLoanAgreementSchema = z
+  .object({
+    revisionId: optStr('Revision ID', { max: 80 }),
+    agreed: z.preprocess(
+      (v) => v === true || v === 'true' || v === 1 || v === '1',
+      z.literal(true, { error: () => 'Explicit customer agreement is required' })
+    ),
+    remarks: optStr('Agreement notes', { max: 500 })
+  })
+  .passthrough();

@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { 
   Settings as SettingsIcon, CreditCard, Mail, Database, 
-  FolderLock, ShieldCheck, Sparkles
+  FolderLock, ShieldCheck, Sparkles, Landmark
 } from 'lucide-react';
 import { translations, getLanguage } from '../../utils/translations.js';
 
@@ -12,6 +12,7 @@ import EmailSettings from './EmailSettings.jsx';
 import BackupRestore from './BackupRestore.jsx';
 import AuditLogs from './AuditLogs.jsx';
 import AiSettings from './AiSettings.jsx';
+import OwnerEmiManagementPanel from '../../components/OwnerEmiManagementPanel.jsx';
 
 export default function Settings() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -29,6 +30,12 @@ export default function Settings() {
   const currentTab = searchParams.get('tab') || 'upi';
 
   const tabs = [
+    {
+      id: 'emi',
+      label: t.tabEmi || 'Loan & EMI Cap',
+      description: t.tabEmiDesc || '0%–20% p.a. rate & loans',
+      icon: Landmark
+    },
     {
       id: 'upi',
       label: t.tabUpi || 'UPI Gateway',
@@ -91,7 +98,7 @@ export default function Settings() {
       </div>
 
       {/* UNIFIED TAB NAVIGATION BAR */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 p-1.5 bg-slate-100/80 dark:bg-slate-900/80 backdrop-blur-sm rounded-2xl border border-slate-200/60 dark:border-slate-800/60">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 p-1.5 bg-slate-100/80 dark:bg-slate-900/80 backdrop-blur-sm rounded-2xl border border-slate-200/60 dark:border-slate-800/60">
         {tabs.map((tab) => {
           const Icon = tab.icon;
           const isActive = currentTab === tab.id;
@@ -126,6 +133,7 @@ export default function Settings() {
 
       {/* TAB CONTENT VIEW */}
       <div className="mt-6 pt-2">
+        {currentTab === 'emi' && <OwnerEmiManagementPanel lang={lang} />}
         {currentTab === 'upi' && <UpiSettings />}
         {currentTab === 'email' && <EmailSettings />}
         {currentTab === 'backup' && <BackupRestore />}

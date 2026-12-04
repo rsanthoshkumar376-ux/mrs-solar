@@ -14,6 +14,7 @@ import { translations, getLanguage } from '../../utils/translations.js';
 import { compressImageFile } from '../../utils/imageCompressor.js';
 import BulkReminderModal from '../../components/BulkReminderModal.jsx';
 import TurnstileWidget from '../../components/TurnstileWidget.jsx';
+import { ALLOWED_EMI_DURATIONS, calculateReducingBalanceEmi } from '../../utils/emiCalculator.js';
 
 export default function CustomerManager() {
   const [customers, setCustomers] = useState([]);
@@ -77,9 +78,25 @@ export default function CustomerManager() {
     bankName: '', accountNumber: '', ifscCode: '', nomineeDetails: '',
     installationAddress: '', tnebConsumerNumber: '', solarCapacity: '', solarBrand: '', solarCost: '',
     installationDate: '', warrantyDetails: '', loanAmount: '', downPayment: '',
-    interestRate: '2', emiDuration: '12', loanStartDate: '', remarks: '',
+    interestRate: '12', interestRateType: 'annual', emiDuration: '24', loanStartDate: '', remarks: '',
     latitude: '', longitude: ''
   });
+  const [ownerMaxRate, setOwnerMaxRate] = useState(20);
+
+  useEffect(() => {
+    api.get('/admin/emi/settings')
+      .then((res) => {
+        if (res.data) {
+          setOwnerMaxRate(Math.min(20, Number(res.data.maxAnnualInterestRate ?? 20)));
+          setFormData((prev) => ({
+            ...prev,
+            interestRate: String(res.data.defaultAnnualInterestRate ?? 12),
+            interestRateType: 'annual'
+          }));
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const handleDetectGps = () => {
     if (!navigator.geolocation) {
@@ -294,6 +311,12 @@ export default function CustomerManager() {
       return;
     }
 
+    const rateNum = Number(formData.interestRate);
+    if (!Number.isFinite(rateNum) || rateNum < 0 || rateNum > Math.min(20, ownerMaxRate)) {
+      alert(`Annual interest rate must be between 0% and ${Math.min(20, ownerMaxRate)}% per annum.`);
+      return;
+    }
+
     if (!files.aadhaarFile) {
       alert('Please upload a compulsory Aadhaar Card proof document.');
       return;
@@ -349,7 +372,7 @@ export default function CustomerManager() {
         bankName: '', accountNumber: '', ifscCode: '', nomineeDetails: '',
         installationAddress: '', tnebConsumerNumber: '', solarCapacity: '', solarBrand: '', solarCost: '',
         installationDate: '', warrantyDetails: '', loanAmount: '', downPayment: '',
-        interestRate: '2', emiDuration: '12', loanStartDate: '', remarks: '',
+        interestRate: '12', interestRateType: 'annual', emiDuration: '24', loanStartDate: '', remarks: '',
         latitude: '', longitude: ''
       });
       setFiles({
@@ -1213,8 +1236,29 @@ export default function CustomerManager() {
                     <input type="number" disabled name="loanAmount" value={formData.loanAmount} className="w-full bg-slate-200 dark:bg-slate-800 text-slate-500 border border-slate-200 dark:border-slate-850 rounded-xl py-2 px-3 outline-none" />
                   </div>
                   <div>
-                    <label className="block font-semibold text-slate-500 mb-1">{t.monthlyInterestRateLabel}</label>
-                    <input type="number" required name="interestRate" value={formData.interestRate} onChange={handleInputChange} className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 rounded-xl py-2 px-3 outline-none focus:border-teal-500 text-slate-800 dark:text-white" />
+                    <label className="block font-semibold text-slate-500 mb-1">
+                      Annual Interest Rate (% p.a. • Max {Math.min(20, ownerMaxRate)}%)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      min="0"
+                      max="25"
+                      required
+                      name="interestRate"
+                      value={formData.interestRate}
+                      onChange={handleInputChange}
+                      className={`w-full bg-slate-50 dark:bg-slate-900 border rounded-xl py-2 px-3 outline-none text-slate-800 dark:text-white ${
+                        Number(formData.interestRate) > Math.min(20, ownerMaxRate) || Number(formData.interestRate) < 0
+                          ? 'border-rose-500 text-rose-600'
+                          : 'border-slate-200 dark:border-slate-850 focus:border-teal-500'
+                      }`}
+                    />
+                    {Number(formData.interestRate) > Math.min(20, ownerMaxRate) && (
+                      <p className="text-[10px] font-bold text-rose-500 mt-1">
+                        Rate exceeds strict 20% p.a. limit!
+                      </p>
+                    )}
                   </div>
                   <div>
                     <div className="flex justify-between items-center mb-1">
@@ -1223,17 +1267,28 @@ export default function CustomerManager() {
                         {formData.emiDuration ? `${formData.emiDuration} mo (${(Number(formData.emiDuration) / 12).toFixed(1).replace('.0', '')} yrs)` : ''}
                       </span>
                     </div>
-                    <input type="number" required min="1" max="120" name="emiDuration" value={formData.emiDuration} onChange={handleInputChange} placeholder="e.g. 36 (Up to 120 months / 10 years)" className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 rounded-xl py-2 px-3 outline-none focus:border-teal-500 text-slate-800 dark:text-white" />
+                    <input type="number" required min="1" max="120" name="emiDuration" value={formData.emiDuration} onChange={handleInputChange} placeholder="e.g. 24 (6, 12, 18, 24, 36, 48, 60m)" className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 rounded-xl py-2 px-3 outline-none focus:border-teal-500 text-slate-800 dark:text-white" />
                     <div className="flex flex-wrap gap-1 mt-1.5">
-                      {[12, 24, 36, 48, 60, 72, 84, 96, 108, 120].map((m) => (
-                        <button key={m} type="button" onClick={() => setFormData(prev => ({ ...prev, emiDuration: String(m), monthlyEmi: prev.loanAmount ? Math.round(Number(prev.loanAmount) / m) : prev.monthlyEmi }))} className={`px-2 py-0.5 rounded text-[10px] font-bold border transition-colors ${Number(formData.emiDuration) === m ? 'bg-teal-600 text-white border-teal-600' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-200'}`}>
-                          {m}M ({m / 12}Y)
+                      {ALLOWED_EMI_DURATIONS.map((m) => (
+                        <button key={m} type="button" onClick={() => setFormData(prev => ({ ...prev, emiDuration: String(m) }))} className={`px-2 py-0.5 rounded text-[10px] font-bold border transition-colors ${Number(formData.emiDuration) === m ? 'bg-teal-600 text-white border-teal-600' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-200'}`}>
+                          {m}M
                         </button>
                       ))}
                     </div>
-                    <p className="text-[10px] text-slate-400 mt-1">
-                      {lang === 'ta' ? 'அதிகபட்சம் 120 மாதங்கள் வரை (10 ஆண்டுகள்)' : 'Supported tenure: 1 to 120 months (Up to 10 years)'}
-                    </p>
+                    {Number(formData.loanAmount) > 0 && Number(formData.interestRate) >= 0 && Number(formData.interestRate) <= 20 && (
+                      (() => {
+                        const preview = calculateReducingBalanceEmi({
+                          loanAmount: Number(formData.loanAmount),
+                          annualInterestRate: Number(formData.interestRate),
+                          durationMonths: Number(formData.emiDuration || 24)
+                        });
+                        return preview.valid ? (
+                          <p className="text-[10px] text-teal-600 dark:text-teal-400 font-bold mt-1">
+                            Est. Monthly EMI: {formatCurrency(preview.monthlyEmi)} • Total Interest: {formatCurrency(preview.totalInterest)} • Total Repayment: {formatCurrency(preview.totalRepayment)}
+                          </p>
+                        ) : null;
+                      })()
+                    )}
                   </div>
                   <div>
                     <label className="block font-semibold text-slate-500 mb-1">{t.loanStartDateLabel}</label>

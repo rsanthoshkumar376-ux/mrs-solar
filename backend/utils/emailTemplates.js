@@ -503,3 +503,42 @@ export function renderAvailabilityAlertTemplate({
     text: `${title}\n${message}\nComponent: ${label}\nStatus: ${statusText}\nSource: ${source}\nTime: ${timestampIso}`
   };
 }
+
+export function renderEmiOverdueTemplate({ customer, emi, emiAmount, lateFee = 0, daysOverdue = 1 }) {
+  const totalDue = Math.round((Number(emiAmount || 0) + Number(lateFee || 0)) * 100) / 100;
+  const subject = `⚠️ OVERDUE EMI Alert: EMI #${emi.emiNumber} (${daysOverdue}d overdue) — ₹${totalDue.toLocaleString('en-IN')} | MRS SOLAR`;
+
+  const bodyHtml = `
+    <p style="margin:0 0 12px 0;font-size:15px;">Dear <strong>${escapeHtml(customer.fullName)}</strong>,</p>
+    <p style="margin:0 0 16px 0;">
+      Your solar loan installment <strong>EMI #${escapeHtml(emi.emiNumber)}</strong> due on <strong>${escapeHtml(emi.dueDate)}</strong> is currently <strong>${escapeHtml(daysOverdue)} day${daysOverdue !== 1 ? 's' : ''} overdue</strong>.
+    </p>
+    <div style="background:#fef2f2;border:2px solid #ef4444;border-radius:14px;padding:18px;text-align:center;margin:16px 0;">
+      <div style="font-size:11px;font-weight:700;color:#991b1b;text-transform:uppercase;">Total Amount Due Now (EMI + Late Fee)</div>
+      <div style="font-size:30px;font-weight:900;color:#dc2626;margin:6px 0;">₹${totalDue.toLocaleString('en-IN')}</div>
+      <div style="font-size:12px;color:#7f1d1d;">Base EMI: ₹${Number(emiAmount).toLocaleString('en-IN')} • Late Fee: ₹${Number(lateFee).toLocaleString('en-IN')}</div>
+    </div>
+    ${renderKeyValueRows([
+      { label: 'Customer ID', value: customer.customerId, mono: true },
+      { label: 'Installment', value: `EMI #${emi.emiNumber}` },
+      { label: 'Due Date', value: emi.dueDate, color: '#dc2626' },
+      { label: 'Overdue Duration', value: `${daysOverdue} day(s)`, color: '#dc2626' }
+    ])}
+    <div style="background:#fff7ed;border-left:4px solid #ea580c;border-radius:0 10px 10px 0;padding:12px 16px;font-size:12px;color:#9a3412;">
+      Please pay immediately via UPI (Google Pay, PhonePe, Paytm) or Bank Transfer in your MRS SOLAR portal and submit your UTR reference for verification to stop daily late charges.
+    </div>
+  `;
+
+  return {
+    subject,
+    html: wrapBrandedLayout({
+      preheader: `URGENT: EMI #${emi.emiNumber} (Rs.${totalDue}) is ${daysOverdue} day(s) overdue.`,
+      badgeText: `Overdue • ${daysOverdue}d`,
+      headerAccent: '#991b1b',
+      title: 'Overdue EMI Notice',
+      subtitle: 'Immediate Repayment Required',
+      bodyHtml
+    }),
+    text: `Dear ${customer.fullName},\n\nYour MRS SOLAR EMI #${emi.emiNumber} (due ${emi.dueDate}) is ${daysOverdue} day(s) overdue.\nTotal due including late fee: Rs.${totalDue} (EMI Rs.${emiAmount} + Late Fee Rs.${lateFee}).\nPlease pay immediately in the Customer Portal and submit your UTR for verification.`
+  };
+}

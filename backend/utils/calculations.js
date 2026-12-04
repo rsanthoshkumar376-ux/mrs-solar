@@ -123,13 +123,104 @@ export function getCalendarDaysDifference(dueDate, checkDate = new Date()) {
  * @param {number} durationMonths - Loan Duration in Months
  * @returns {number} Monthly EMI in Paise (integer)
  */
+export const MAX_ANNUAL_INTEREST_RATE = 20;
+export const ALLOWED_EMI_DURATIONS = [6, 12, 18, 24, 36, 48, 60];
+
+export function validateAnnualInterestRate(annualRate) {
+  const rate = Number(annualRate);
+  if (!Number.isFinite(rate) || rate < 0) {
+    throw new Error('Annual interest rate must be a non-negative number');
+  }
+  if (rate > MAX_ANNUAL_INTEREST_RATE) {
+    throw new Error(`Annual interest rate cannot exceed ${MAX_ANNUAL_INTEREST_RATE}% per annum`);
+  }
+  return Math.round(rate * 10000) / 10000;
+}
+
 export function calculateEmiAmountPaise(principalPaise, monthlyRate, durationMonths) {
-  if (principalPaise <= 0 || monthlyRate <= 0 || durationMonths <= 0) {
+  if (principalPaise <= 0 || monthlyRate < 0 || durationMonths <= 0) {
     return 0;
+  }
+  if (monthlyRate === 0) {
+    return Math.round(principalPaise / durationMonths);
   }
   const factor = Math.pow(1 + monthlyRate, durationMonths);
   const emiPaise = (principalPaise * monthlyRate * factor) / (factor - 1);
   return Math.round(emiPaise);
+}
+
+export function calculateAnnualLoanEmi(principalRupees, annualInterestRate, durationMonths) {
+  const validRate = validateAnnualInterestRate(annualInterestRate);
+  const principalPaise = toPaise(principalRupees);
+  const duration = Number(durationMonths);
+  if (principalPaise <= 0 || !Number.isFinite(duration) || duration <= 0) {
+    return 0;
+  }
+  const monthlyRate = validRate / 1200;
+  return toRupees(calculateEmiAmountPaise(principalPaise, monthlyRate, duration));
+}
+
+export function generateAnnualAmortizationSchedule(principalRupees, annualInterestRate, durationMonths, startDateString) {
+  const validRate = validateAnnualInterestRate(annualInterestRate);
+  const monthlyRate = validRate / 1200;
+  return generateAmortizationSchedule(principalRupees, monthlyRate, durationMonths, startDateString, false);
+}
+
+export function calculateAnnualLoanSummary({
+  solarCost = 0,
+  downPayment = 0,
+  loanAmount = null,
+  annualInterestRate = 0,
+  durationMonths = 12,
+  startDate = null
+} = {}) {
+  const validRate = validateAnnualInterestRate(annualInterestRate);
+  const cost = Math.max(0, Number(solarCost) || 0);
+  const down = Math.max(0, Number(downPayment) || 0);
+  const principal = loanAmount !== null && loanAmount !== undefined
+    ? Math.max(0, Number(loanAmount) || 0)
+    : Math.max(0, cost - down);
+  const duration = Number(durationMonths);
+  if (!Number.isInteger(duration) || duration < 1 || duration > 120) {
+    throw new Error('Loan duration must be a valid integer between 1 and 120 months');
+  }
+  const effectiveStartDate = startDate || new Date().toISOString().split('T')[0];
+
+  if (principal <= 0) {
+    return {
+      solarCost: Math.round(cost * 100) / 100,
+      downPayment: Math.round(down * 100) / 100,
+      principal: 0,
+      annualInterestRate: validRate,
+      monthlyRatePct: Math.round((validRate / 12) * 10000) / 10000,
+      durationMonths: duration,
+      monthlyEmi: 0,
+      totalInterest: 0,
+      totalRepayment: 0,
+      remainingBalance: 0,
+      schedule: []
+    };
+  }
+
+  const schedule = generateAnnualAmortizationSchedule(principal, validRate, duration, effectiveStartDate);
+  const monthlyEmi = schedule[0]?.emiAmount || 0;
+  const totalRepaymentPaise = schedule.reduce((sum, row) => sum + toPaise(row.emiAmount), 0);
+  const principalPaise = toPaise(principal);
+  const totalInterestPaise = Math.max(0, totalRepaymentPaise - principalPaise);
+
+  return {
+    solarCost: Math.round(cost * 100) / 100,
+    downPayment: Math.round(down * 100) / 100,
+    principal: toRupees(principalPaise),
+    annualInterestRate: validRate,
+    monthlyRatePct: Math.round((validRate / 12) * 10000) / 10000,
+    durationMonths: duration,
+    monthlyEmi,
+    totalInterest: toRupees(totalInterestPaise),
+    totalRepayment: toRupees(totalRepaymentPaise),
+    remainingBalance: toRupees(principalPaise),
+    schedule
+  };
 }
 
 /**
@@ -597,7 +688,10 @@ export function applyPartPrepayment(customer, prepaymentRupees, options = {}) {
   }
 
   const newRemainingPrincipalPaise = currentRemainingPrincipalPaise - prepaymentPaise;
-  const monthlyRate = Number(customer.interestRate) / 100 || 0.02;
+  const rawInterestRate = Number(customer.interestRate);
+  const monthlyRate = Number.isFinite(rawInterestRate)
+    ? (customer.interestRateType === 'annual' ? rawInterestRate / 1200 : rawInterestRate / 100)
+    : 0.02;
 
   // Identify remaining pending EMIs
   const paidEmis = customer.emiSchedule.filter(e => e.status === 'Paid' || e.status === 'Closed');

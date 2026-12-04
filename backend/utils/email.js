@@ -11,6 +11,7 @@ import {
   renderAvailabilityAlertTemplate,
   renderCustomerInvitationTemplate,
   renderEmiDueReminderTemplate,
+  renderEmiOverdueTemplate,
   renderInstallationUpdateTemplate,
   renderPasswordChangedTemplate,
   renderPasswordResetTemplate,
@@ -1065,7 +1066,9 @@ export async function sendDueReminderEmail(customer, emi, options = {}) {
   }
 
   const emiAmount = Number(emi.emiAmount || 0);
-  const daysUntilDue = Math.ceil((new Date(emi.dueDate) - new Date()) / (1000 * 60 * 60 * 24));
+  const daysUntilDue = options.daysUntilDue !== undefined
+    ? Number(options.daysUntilDue)
+    : Math.ceil((new Date(emi.dueDate) - new Date()) / (1000 * 60 * 60 * 24));
   const isToday = daysUntilDue <= 0;
 
   const tpl = renderEmiDueReminderTemplate({ customer, emi, emiAmount, daysUntilDue, isToday });
@@ -1085,7 +1088,42 @@ export async function sendDueReminderEmail(customer, emi, options = {}) {
       recipientRole: 'Customer',
       targetId: customer.customerId,
       templateType: 'EMI_DUE_REMINDER',
-      idempotencyKey: options.idempotencyKey || `due:${customer.customerId}:${emi.emiNumber}:${emi.dueDate}:${isToday ? 'today' : 'upcoming'}`,
+      idempotencyKey: options.idempotencyKey || `due:${customer.customerId}:${emi.emiNumber}:${emi.dueDate}:${isToday ? 'today' : `${daysUntilDue}d`}`,
+      replayPayload: { subject: tpl.subject, html: tpl.html, text: tpl.text }
+    }
+  );
+}
+
+/**
+ * Sends an overdue EMI alert email to the customer
+ */
+export async function sendOverdueReminderEmail(customer, emi, options = {}) {
+  const targetEmail = String(customer?.email || '').trim().toLowerCase();
+  if (!targetEmail || !targetEmail.includes('@') || !targetEmail.includes('.')) {
+    return { success: false, reason: 'No valid recipient email address' };
+  }
+
+  const emiAmount = Number(emi.emiAmount || 0);
+  const lateFee = Number(emi.lateFee || 0);
+  const daysOverdue = Number(options.daysOverdue || emi.daysLate || 1);
+  const tpl = renderEmiOverdueTemplate({ customer, emi, emiAmount, lateFee, daysOverdue });
+
+  return await sendEmail(
+    {
+      from: `"MRS Associates Solar" <${(process.env.EMAIL_USER || 'mrsassociates19@gmail.com').trim()}>`,
+      to: targetEmail,
+      subject: tpl.subject,
+      html: tpl.html,
+      text: tpl.text
+    },
+    `Overdue EMI Alert (EMI #${emi.emiNumber})`,
+    {
+      ...options,
+      recipientName: customer.fullName,
+      recipientRole: 'Customer',
+      targetId: customer.customerId,
+      templateType: 'EMI_OVERDUE_ALERT',
+      idempotencyKey: options.idempotencyKey || `overdue:${customer.customerId}:${emi.emiNumber}:${daysOverdue}d`,
       replayPayload: { subject: tpl.subject, html: tpl.html, text: tpl.text }
     }
   );

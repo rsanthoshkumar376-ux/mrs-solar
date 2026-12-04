@@ -161,7 +161,7 @@ export default function SanctionLetterModal({ customer, isOpen, onClose }) {
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 mt-3 text-[11px]">
               <div className="p-2.5 rounded-xl bg-indigo-50/80 border border-indigo-200 text-slate-900 font-semibold">
-                <strong className="text-indigo-900">{t.sanctionInterestRate}</strong> {rate}% / month (Simple Reducing)
+                <strong className="text-indigo-900">{t.sanctionInterestRate}</strong> {customer.interestRateType === 'annual' ? `${rate}% p.a. (Reducing Balance)` : `${rate}% / month (Simple Reducing)`}
               </div>
               <div className="p-2.5 rounded-xl bg-indigo-50/80 border border-indigo-200 text-slate-900 font-semibold">
                 <strong className="text-indigo-900">First EMI Due:</strong> {firstDueDate}

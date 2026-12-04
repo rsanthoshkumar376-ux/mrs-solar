@@ -9,15 +9,26 @@ import ExcelJS from 'exceljs';
 import { db } from '../database/db.js';
 import { authenticateToken, authorizeRole } from '../middleware/auth.js';
 import { 
+  calculateAnnualLoanSummary,
   generateAmortizationSchedule, 
+  generateAnnualAmortizationSchedule,
+  MAX_ANNUAL_INTEREST_RATE,
   recalculateCustomerEmiStatus,
   processPartialEmiPayment,
   calculateEarlyClosurePayoff,
   processEarlyClosure,
   applyPartPrepayment,
   toPaise,
-  toRupees
+  toRupees,
+  validateAnnualInterestRate
 } from '../utils/calculations.js';
+import {
+  computeCustomerLoanSnapshot,
+  getEmiSettings,
+  isDuplicateUtr,
+  renderDownloadableReceiptHtml,
+  saveEmiSettings
+} from '../utils/emiSettings.js';
 import { logAdminAction } from '../utils/logger.js';
 import { runDailyInterestAndPenaltyCheck } from '../utils/scheduler.js';
 import {
@@ -53,7 +64,12 @@ import {
   adminCustomerUpdateSchema,
   commissioningChecklistSchema,
   earlyClosureSchema,
+  emiCalculateSchema,
   markEmiPaidSchema,
+  ownerAdjustLoanTermsSchema,
+  ownerEmiSettingsSchema,
+  ownerLoanApplicationDecisionSchema,
+  ownerRejectUtrSchema,
   partialPaymentSchema,
   partPrepaymentSchema,
   reconcileCsvBodySchema,
@@ -203,11 +219,47 @@ router.get('/dashboard-stats', authenticateToken, authorizeRole(['admin']), asyn
       netProfitMarginPct: totalLoanAmount > 0 ? ((totalProfit / totalLoanAmount) * 100).toFixed(1) : '0.0'
     };
 
+    const [loanApplications, emiSettings] = await Promise.all([
+      db.find('loan_applications').catch(() => []),
+      getEmiSettings()
+    ]);
+
+    let totalActiveLoans = 0;
+    let totalExpectedEmiAmount = 0;
+    let totalPendingEmiAmount = 0;
+    let totalOverdueEmiAmount = 0;
+    let totalExpectedInterestIncome = 0;
+    let pendingUtrVerificationCount = 0;
+
+    customers.forEach((c) => {
+      const snap = computeCustomerLoanSnapshot(c, now);
+      if (snap.loanStatus !== 'Completed' && snap.loanStatus !== 'Closed' && snap.loanAmount > 0) {
+        totalActiveLoans++;
+      }
+      totalExpectedEmiAmount += snap.totalExpectedRepayment;
+      totalPendingEmiAmount += snap.totalPendingAmount;
+      totalOverdueEmiAmount += snap.totalOverdueAmount;
+      totalExpectedInterestIncome += snap.totalInterestExpected;
+      if (snap.hasPendingUtr) {
+        pendingUtrVerificationCount++;
+      }
+    });
+
+    const pendingLoanApplicationsCount = loanApplications.filter((a) => a.status === 'Pending Owner Approval').length;
+
     const statsResult = {
       totalCustomers,
       activeCustomers,
       completedCustomers,
       overdueCustomers,
+      totalActiveLoans,
+      totalExpectedEmiAmount: Math.round(totalExpectedEmiAmount * 100) / 100,
+      totalPendingEmiAmount: Math.round(totalPendingEmiAmount * 100) / 100,
+      totalOverdueEmiAmount: Math.round(totalOverdueEmiAmount * 100) / 100,
+      totalExpectedInterestIncome: Math.round(totalExpectedInterestIncome * 100) / 100,
+      pendingUtrVerificationCount,
+      pendingLoanApplicationsCount,
+      emiSettings,
       totalSolarCapacityKw: totalCapacity,
       totalLoanAmount,
       totalAmountCollected,
@@ -359,13 +411,26 @@ router.post('/customers', authenticateToken, authorizeRole(['admin']), upload.fi
       }
     }
 
+    const emiSettings = await getEmiSettings();
     const loanAmount = Number(rawData.loanAmount);
-    const monthlyRate = Number(rawData.interestRate) / 100; // Expected monthly rate (e.g. 2% = 0.02)
+    const rawInterestRate = Number(rawData.interestRate);
+    const interestRateType = rawData.interestRateType === 'monthly' ? 'monthly' : 'annual';
+    const effectiveAnnualRate = interestRateType === 'annual' ? rawInterestRate : rawInterestRate * 12;
+
+    if (!Number.isFinite(rawInterestRate) || rawInterestRate < 0 || effectiveAnnualRate > emiSettings.maxAnnualInterestRate) {
+      return res.status(400).json({
+        message: `Annual interest rate cannot exceed ${emiSettings.maxAnnualInterestRate}% per annum (hard limit 20% p.a.).`
+      });
+    }
+
+    const monthlyRate = interestRateType === 'annual' ? rawInterestRate / 1200 : rawInterestRate / 100;
     const emiDuration = Math.min(120, Math.max(1, Number(rawData.emiDuration) || 12));
     const startDate = rawData.loanStartDate || new Date().toISOString().split('T')[0];
 
     // Generate EMI Schedule
-    const emiSchedule = generateAmortizationSchedule(loanAmount, monthlyRate, emiDuration, startDate);
+    const emiSchedule = interestRateType === 'annual'
+      ? generateAnnualAmortizationSchedule(loanAmount, rawInterestRate, emiDuration, startDate)
+      : generateAmortizationSchedule(loanAmount, monthlyRate, emiDuration, startDate);
     const monthlyEmi = emiSchedule.length > 0 ? emiSchedule[0].emiAmount : 0;
 
     // Auto-link referral provenance if this customer matches a submitted referral or referralCode
@@ -422,7 +487,10 @@ router.post('/customers', authenticateToken, authorizeRole(['admin']), upload.fi
       solarLogs: [],
       loanAmount,
       downPayment: Number(rawData.downPayment) || 0,
-      interestRate: Number(rawData.interestRate),
+      interestRate: rawInterestRate,
+      annualInterestRate: Math.round(effectiveAnnualRate * 10000) / 10000,
+      interestRateType,
+      batteryFreeMode: true,
       emiDuration,
       monthlyEmi,
       loanStartDate: startDate,
@@ -649,6 +717,26 @@ router.put('/customers/:id', authenticateToken, authorizeRole(['admin']), upload
     }
 
     const pin = rawData.pinCode || rawData.pincode || oldCustomer.pinCode || oldCustomer.pincode || '';
+
+    // Strict guard: never allow unauthorized/unagreed mutation of agreed loan terms or >20% p.a. rate
+    const tryingToChangeLoanTerms =
+      (rawData.interestRate !== undefined && Number(rawData.interestRate) !== Number(oldCustomer.interestRate)) ||
+      (rawData.loanAmount !== undefined && Number(rawData.loanAmount) !== Number(oldCustomer.loanAmount)) ||
+      (rawData.emiDuration !== undefined && Number(rawData.emiDuration) !== Number(oldCustomer.emiDuration));
+
+    if (tryingToChangeLoanTerms) {
+      if (rawData.interestRate !== undefined && Number(rawData.interestRate) > MAX_ANNUAL_INTEREST_RATE) {
+        return res.status(400).json({
+          message: `Annual interest rate cannot exceed ${MAX_ANNUAL_INTEREST_RATE}% per annum.`
+        });
+      }
+      const customerAgreed = rawData.customerAgreed === true || rawData.customerAgreed === 'true';
+      if (!customerAgreed) {
+        return res.status(400).json({
+          message: 'Existing customer loan terms (interest rate, loan amount, tenure) cannot be modified without explicit customer agreement. Use the Loan Term Amendment workflow.'
+        });
+      }
+    }
 
     const updatedCustomer = {
       ...oldCustomer,
@@ -899,7 +987,16 @@ router.post('/payments/mark-paid', authenticateToken, authorizeRole(['admin']), 
     const lateFee = Number(emiAtPaidDate?.lateFee || 0);
     const baseEmi = Number(emi.emiAmount || 0);
     const totalPaidAmount = Math.round((baseEmi + lateFee) * 100) / 100;
-    const finalUtr = utrNumber ? String(utrNumber).trim() : (customer.submittedUtr || '');
+    const finalUtr = utrNumber ? String(utrNumber).trim().toUpperCase() : (customer.submittedUtr ? String(customer.submittedUtr).trim().toUpperCase() : '');
+
+    if (finalUtr) {
+      const dupCheck = await isDuplicateUtr(finalUtr, customerId, Number(emiNumber));
+      if (dupCheck.duplicate) {
+        return res.status(409).json({
+          message: `Duplicate UTR blocked: UTR / Reference ${finalUtr} is already used on ${dupCheck.customerId} (EMI #${dupCheck.emiNumber || '?'}).`
+        });
+      }
+    }
 
     // Check if customer has an approved referral discount available
     const referralDiscountAvailable = Number(customer.referralDiscountAvailable) || 0;
@@ -949,6 +1046,9 @@ router.post('/payments/mark-paid', authenticateToken, authorizeRole(['admin']), 
       delete customer.requestingEmi;
       delete customer.submittedUtr;
       delete customer.submittedUtrAt;
+      customer.utrStatus = 'Verified';
+      customer.verifiedBy = req.user.username;
+      customer.verifiedAt = new Date().toISOString();
     }
 
     // Recalculate customer loan levels
@@ -2552,6 +2652,577 @@ router.post('/customers/:id/commissioning-checklist', authenticateToken, authori
   } catch (err) {
     console.error('Commissioning error:', err);
     res.status(500).json({ message: 'Failed to record commissioning checklist' });
+  }
+});
+
+// ─── 14. Smart EMI & Solar Loan Management System (Owner Exclusive Controls) ──
+
+// 14a. Owner Interest Rate & Policy Configuration (Strict 0% - 20% p.a. cap)
+router.get('/emi/settings', authenticateToken, authorizeRole(['admin']), async (req, res) => {
+  try {
+    const settings = await getEmiSettings();
+    res.json(settings);
+  } catch (err) {
+    console.error('Fetch EMI settings error:', err);
+    res.status(500).json({ message: 'Failed to load EMI settings' });
+  }
+});
+
+router.put('/emi/settings', authenticateToken, authorizeRole(['admin']), async (req, res) => {
+  try {
+    const parsed = ownerEmiSettingsSchema.safeParse(req.body);
+    if (!parsed.success) {
+      const firstErr = parsed.error.issues?.[0]?.message || `Interest rate cannot exceed ${MAX_ANNUAL_INTEREST_RATE}% per annum`;
+      return res.status(400).json({ message: firstErr, errors: parsed.error.issues });
+    }
+    const previous = await getEmiSettings();
+    const updated = await saveEmiSettings(parsed.data, req.user.username || 'Owner');
+    await logAdminAction(req.user.username, 'UPDATE_EMI_SETTINGS', 'SYSTEM', {
+      previousDefaultRate: previous.defaultAnnualInterestRate,
+      newDefaultRate: updated.defaultAnnualInterestRate,
+      previousMaxRate: previous.maxAnnualInterestRate,
+      newMaxRate: updated.maxAnnualInterestRate
+    });
+    invalidateDashboardCache();
+    res.json({
+      success: true,
+      message: `EMI policy updated: Default ${updated.defaultAnnualInterestRate}% p.a., Maximum ${updated.maxAnnualInterestRate}% p.a.`,
+      settings: updated
+    });
+  } catch (err) {
+    res.status(400).json({ message: err.message || 'Failed to update EMI settings' });
+  }
+});
+
+// 14b. Server-side EMI Calculator Verification Endpoint
+router.post('/emi/calculate', authenticateToken, authorizeRole(['admin']), validateBody(emiCalculateSchema), async (req, res) => {
+  try {
+    const settings = await getEmiSettings();
+    const requestedRate = Number(req.body.annualInterestRate);
+    if (requestedRate > settings.maxAnnualInterestRate) {
+      return res.status(400).json({
+        message: `Annual interest rate cannot exceed configured ceiling of ${settings.maxAnnualInterestRate}% per annum.`
+      });
+    }
+    const summary = calculateAnnualLoanSummary({
+      solarCost: req.body.solarCost,
+      downPayment: req.body.downPayment || 0,
+      loanAmount: req.body.loanAmount,
+      annualInterestRate: requestedRate,
+      durationMonths: Number(req.body.emiDuration),
+      startDate: req.body.startDate
+    });
+    res.json({ success: true, summary, settings });
+  } catch (err) {
+    res.status(400).json({ message: err.message || 'Invalid EMI parameters' });
+  }
+});
+
+// 14c. Owner Portfolio Report (Collection, Pending, Overdue, Interest Income, UTR Queue, Audit Logs)
+router.get('/emi/portfolio-report', authenticateToken, authorizeRole(['admin']), async (req, res) => {
+  try {
+    const now = new Date();
+    const [customers, payments, auditLogs, applications, settings] = await Promise.all([
+      db.find('customers'),
+      db.find('payments'),
+      db.find('audit_logs'),
+      db.find('loan_applications').catch(() => []),
+      getEmiSettings()
+    ]);
+
+    let totalActiveLoans = 0;
+    let totalExpectedEmiAmount = 0;
+    let totalCollectedAmount = 0;
+    let totalPendingEmiAmount = 0;
+    let totalOverdueEmiAmount = 0;
+    let totalInterestIncomeExpected = 0;
+    let totalInterestIncomeRealized = 0;
+
+    const pendingUtrSubmissions = [];
+    const customerWiseDetails = customers.map((c) => {
+      const snap = computeCustomerLoanSnapshot(c, now);
+      if (snap.loanStatus !== 'Completed' && snap.loanStatus !== 'Closed' && snap.loanAmount > 0) {
+        totalActiveLoans++;
+      }
+      totalExpectedEmiAmount += snap.totalExpectedRepayment;
+      totalCollectedAmount += snap.totalAmountPaid;
+      totalPendingEmiAmount += snap.totalPendingAmount;
+      totalOverdueEmiAmount += snap.totalOverdueAmount;
+      totalInterestIncomeExpected += snap.totalInterestExpected;
+      totalInterestIncomeRealized += snap.realizedInterest;
+
+      if (snap.hasPendingUtr) {
+        const emiRow = (snap.liveCustomer.emiSchedule || []).find(
+          (e) => Number(e.emiNumber) === Number(snap.requestingEmi)
+        );
+        pendingUtrSubmissions.push({
+          customerId: snap.customerId,
+          fullName: snap.fullName,
+          mobileNumber: snap.mobileNumber,
+          emiNumber: snap.requestingEmi,
+          dueAmount: emiRow ? Number(emiRow.totalOutstanding ?? emiRow.emiAmount ?? 0) : snap.nextEmiAmount,
+          submittedUtr: snap.submittedUtr,
+          submittedUtrAt: snap.submittedUtrAt,
+          paymentApp: snap.submittedPaymentApp || 'UPI',
+          paymentReference: snap.submittedPaymentReference || `MRS-${snap.customerId}-E${snap.requestingEmi}`,
+          utrStatus: snap.utrStatus || 'Pending Verification'
+        });
+      }
+
+      return {
+        customerId: snap.customerId,
+        fullName: snap.fullName,
+        mobileNumber: snap.mobileNumber,
+        email: snap.email,
+        district: snap.district,
+        solarCost: snap.solarCost,
+        downPayment: snap.downPayment,
+        loanAmount: snap.loanAmount,
+        monthlyEmi: snap.monthlyEmi,
+        emiDuration: snap.emiDuration,
+        rateDisplay: snap.rateInfo.displayLabel,
+        annualInterestRate: snap.rateInfo.annualRate,
+        loanStatus: snap.loanStatus,
+        paymentStatus: snap.paymentStatus,
+        paidCount: snap.paidCount,
+        pendingCount: snap.pendingCount,
+        overdueCount: snap.overdueCount,
+        partiallyPaidCount: snap.partiallyPaidCount,
+        totalAmountPaid: snap.totalAmountPaid,
+        totalPendingAmount: snap.totalPendingAmount,
+        totalOverdueAmount: snap.totalOverdueAmount,
+        remainingBalance: snap.remainingBalance,
+        totalInterestExpected: snap.totalInterestExpected,
+        realizedInterest: snap.realizedInterest,
+        nextDueDate: snap.nextDueDate,
+        nextEmiNumber: snap.nextEmiNumber,
+        nextEmiAmount: snap.nextEmiAmount,
+        pendingTermRevision: snap.pendingTermRevision
+      };
+    });
+
+    const monthlyMap = {};
+    for (const p of payments.filter((row) => row.status === 'Paid' || row.status === 'Partially Paid')) {
+      const m = String(p.paymentDate || p.createdAt || '').slice(0, 7);
+      if (!m) continue;
+      if (!monthlyMap[m]) {
+        monthlyMap[m] = { month: m, paymentsCount: 0, totalCollected: 0, principalCollected: 0, interestEarned: 0, lateFeesEarned: 0 };
+      }
+      monthlyMap[m].paymentsCount += 1;
+      monthlyMap[m].totalCollected += Number(p.paidAmount || 0);
+      monthlyMap[m].principalCollected += Number(p.principalPaid || 0);
+      monthlyMap[m].interestEarned += Number(p.interestPaid || 0);
+      monthlyMap[m].lateFeesEarned += Number(p.lateFeePaid || 0);
+    }
+
+    const loanAuditActions = new Set([
+      'UPDATE_EMI_SETTINGS', 'ADJUST_LOAN_TERMS', 'PROPOSE_LOAN_TERMS', 'CUSTOMER_AGREED_LOAN_TERMS',
+      'APPROVE_LOAN_APPLICATION', 'REJECT_LOAN_APPLICATION', 'MARK_EMI_PAID', 'PARTIAL_EMI_PAYMENT',
+      'REJECT_UTR', 'CREATE_CUSTOMER', 'EARLY_CLOSURE_SETTLEMENT', 'PART_PREPAYMENT_APPLIED'
+    ]);
+    const relevantAudits = auditLogs
+      .filter((a) => loanAuditActions.has(a.action))
+      .sort((a, b) => new Date(b.timestamp || b.createdAt || 0) - new Date(a.timestamp || a.createdAt || 0))
+      .slice(0, 100);
+
+    applications.sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+
+    res.json({
+      settings,
+      summary: {
+        totalActiveLoans,
+        totalExpectedEmiAmount: Math.round(totalExpectedEmiAmount * 100) / 100,
+        totalCollectedAmount: Math.round(totalCollectedAmount * 100) / 100,
+        totalPendingEmiAmount: Math.round(totalPendingEmiAmount * 100) / 100,
+        totalOverdueEmiAmount: Math.round(totalOverdueEmiAmount * 100) / 100,
+        totalInterestIncomeExpected: Math.round(totalInterestIncomeExpected * 100) / 100,
+        totalInterestIncomeRealized: Math.round(totalInterestIncomeRealized * 100) / 100,
+        pendingUtrCount: pendingUtrSubmissions.length,
+        pendingApplicationsCount: applications.filter((a) => a.status === 'Pending Owner Approval').length
+      },
+      monthlyCollectionReport: Object.values(monthlyMap).sort((a, b) => b.month.localeCompare(a.month)),
+      customerWiseDetails,
+      pendingUtrSubmissions,
+      loanApplications: applications,
+      auditLogs: relevantAudits
+    });
+  } catch (err) {
+    console.error('Owner EMI portfolio report error:', err);
+    res.status(500).json({ message: 'Failed to generate Owner EMI portfolio report' });
+  }
+});
+
+// 14d. Owner Rejects Submitted UTR (Keeps EMI Unpaid / Pending / Overdue)
+router.post('/payments/reject-utr', authenticateToken, authorizeRole(['admin']), validateBody(ownerRejectUtrSchema), async (req, res) => {
+  try {
+    const { customerId, emiNumber, utrNumber, reason } = req.body;
+    const customer = await db.findOne('customers', { customerId });
+    if (!customer) return res.status(404).json({ message: 'Customer not found' });
+
+    const rejectedUtr = String(utrNumber || customer.submittedUtr || '').trim().toUpperCase();
+    const nowIso = new Date().toISOString();
+
+    await db.updateOne('customers', { _id: customer._id }, {
+      utrStatus: 'Rejected',
+      utrRejectionReason: reason,
+      rejectedUtr,
+      rejectedUtrAt: nowIso
+    });
+
+    await logAdminAction(req.user.username, 'REJECT_UTR', customerId, {
+      emiNumber: Number(emiNumber),
+      utrNumber: rejectedUtr,
+      reason
+    });
+
+    await db.create('notifications', {
+      customerId,
+      role: 'customer',
+      type: 'UTR_REJECTED',
+      title: 'UPI Payment Verification Failed',
+      message: `Your submitted UTR ${rejectedUtr || ''} for EMI #${emiNumber} could not be verified: ${reason}. Please verify your bank statement and re-submit a valid UTR.`,
+      read: false,
+      createdAt: nowIso
+    });
+
+    invalidateDashboardCache();
+    res.json({
+      success: true,
+      message: `UTR ${rejectedUtr || ''} rejected. EMI #${emiNumber} remains unpaid.`
+    });
+  } catch (err) {
+    console.error('Reject UTR error:', err);
+    res.status(500).json({ message: 'Failed to reject UTR submission' });
+  }
+});
+
+// 14e. Owner Loan Applications Review Queue
+router.get('/loan-applications', authenticateToken, authorizeRole(['admin']), async (req, res) => {
+  try {
+    const apps = await db.find('loan_applications').catch(() => []);
+    apps.sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+    res.json(apps);
+  } catch (err) {
+    res.status(500).json({ message: 'Failed to load loan applications' });
+  }
+});
+
+router.post('/loan-applications/:id/review', authenticateToken, authorizeRole(['admin']), validateBody(ownerLoanApplicationDecisionSchema), async (req, res) => {
+  try {
+    const { id } = req.params;
+    const app = (await db.findOne('loan_applications', { _id: id })) || (await db.findOne('loan_applications', { applicationId: id }));
+    if (!app) return res.status(404).json({ message: 'Loan application not found' });
+    if (app.status !== 'Pending Owner Approval') {
+      return res.status(409).json({ message: `Loan application has already been processed (${app.status}).` });
+    }
+
+    const nowIso = new Date().toISOString();
+    const { decision, reviewNotes } = req.body;
+
+    if (decision === 'reject') {
+      const updatedApp = await db.updateOne('loan_applications', { _id: app._id }, {
+        status: 'Rejected',
+        reviewedBy: req.user.username,
+        reviewedAt: nowIso,
+        reviewNotes: reviewNotes || 'Application declined by Owner'
+      });
+      await logAdminAction(req.user.username, 'REJECT_LOAN_APPLICATION', app.customerId, {
+        applicationId: app.applicationId,
+        reason: reviewNotes || 'Declined'
+      });
+      await db.create('notifications', {
+        customerId: app.customerId,
+        role: 'customer',
+        type: 'LOAN_APPLICATION_REJECTED',
+        title: 'Solar Loan Application Update',
+        message: `Your solar loan application (${app.applicationId}) was not approved. Note: ${reviewNotes || 'Please contact MRS SOLAR office.'}`,
+        read: false,
+        createdAt: nowIso
+      });
+      invalidateDashboardCache();
+      return res.json({ success: true, message: 'Loan application rejected.', application: updatedApp });
+    }
+
+    // Approve flow: validate strict 20% p.a. limit
+    const settings = await getEmiSettings();
+    const approvedRate = validateAnnualInterestRate(
+      req.body.annualInterestRate !== undefined ? req.body.annualInterestRate : app.annualInterestRate
+    );
+    if (approvedRate > settings.maxAnnualInterestRate) {
+      return res.status(400).json({
+        message: `Approved annual interest rate (${approvedRate}%) cannot exceed configured maximum of ${settings.maxAnnualInterestRate}% p.a.`
+      });
+    }
+
+    const solarCost = Number(app.solarCost || 0);
+    const downPayment = req.body.downPayment !== undefined ? Number(req.body.downPayment) : Number(app.downPayment || 0);
+    const duration = Number(req.body.emiDuration || app.emiDuration);
+    const startDate = req.body.startDate || app.preferredStartDate || new Date().toISOString().split('T')[0];
+
+    const summary = calculateAnnualLoanSummary({
+      solarCost,
+      downPayment,
+      loanAmount: Math.max(1, solarCost - downPayment),
+      annualInterestRate: approvedRate,
+      durationMonths: duration,
+      startDate
+    });
+
+    const customer = await db.findOne('customers', { customerId: app.customerId });
+    if (!customer) return res.status(404).json({ message: 'Customer record not found' });
+
+    const customerNeedsConsent =
+      approvedRate > Number(app.annualInterestRate) ||
+      summary.monthlyEmi > Number(app.monthlyEmi) ||
+      duration !== Number(app.emiDuration);
+
+    let activationMode = 'Activated';
+    if (customerNeedsConsent) {
+      const revisionId = `REV-${Date.now().toString().slice(-6)}`;
+      await db.updateOne('customers', { _id: customer._id }, {
+        pendingTermRevision: {
+          revisionId,
+          applicationId: app.applicationId,
+          status: 'Pending Customer Agreement',
+          solarCost: summary.solarCost,
+          downPayment: summary.downPayment,
+          loanAmount: summary.principal,
+          annualInterestRate: summary.annualInterestRate,
+          emiDuration: summary.durationMonths,
+          monthlyEmi: summary.monthlyEmi,
+          totalInterest: summary.totalInterest,
+          totalRepayment: summary.totalRepayment,
+          startDate,
+          proposedBy: req.user.username,
+          proposedAt: nowIso,
+          reason: reviewNotes || 'Owner adjusted approved loan application terms'
+        }
+      });
+      activationMode = 'Pending Customer Agreement';
+    } else {
+      const updatedCustomer = recalculateCustomerEmiStatus({
+        ...customer,
+        solarCost: summary.solarCost,
+        downPayment: summary.downPayment,
+        loanAmount: summary.principal,
+        interestRate: summary.annualInterestRate,
+        annualInterestRate: summary.annualInterestRate,
+        interestRateType: 'annual',
+        emiDuration: summary.durationMonths,
+        monthlyEmi: summary.monthlyEmi,
+        loanStartDate: startDate,
+        loanEndDate: summary.schedule[summary.schedule.length - 1]?.dueDate || '',
+        loanStatus: 'Active',
+        emiSchedule: summary.schedule,
+        batteryFreeMode: true,
+        lastAgreedTermsAt: nowIso
+      }, new Date());
+      await db.updateOne('customers', { _id: customer._id }, updatedCustomer);
+    }
+
+    const updatedApp = await db.updateOne('loan_applications', { _id: app._id }, {
+      status: customerNeedsConsent ? 'Approved Pending Customer Agreement' : 'Approved',
+      approvedAnnualInterestRate: summary.annualInterestRate,
+      approvedDownPayment: summary.downPayment,
+      approvedLoanAmount: summary.principal,
+      approvedDuration: summary.durationMonths,
+      approvedMonthlyEmi: summary.monthlyEmi,
+      reviewedBy: req.user.username,
+      reviewedAt: nowIso,
+      reviewNotes: reviewNotes || 'Approved by Owner'
+    });
+
+    await logAdminAction(req.user.username, 'APPROVE_LOAN_APPLICATION', app.customerId, {
+      applicationId: app.applicationId,
+      activationMode,
+      annualInterestRate: summary.annualInterestRate,
+      loanAmount: summary.principal,
+      emiDuration: summary.durationMonths,
+      monthlyEmi: summary.monthlyEmi
+    });
+
+    await db.create('notifications', {
+      customerId: app.customerId,
+      role: 'customer',
+      type: 'LOAN_APPLICATION_APPROVED',
+      title: customerNeedsConsent ? 'Loan Approved — Confirm Revised Terms' : 'Solar Loan Approved!',
+      message: customerNeedsConsent
+        ? `Owner approved your loan with updated terms (${summary.annualInterestRate}% p.a., ${summary.durationMonths}m, EMI ₹${summary.monthlyEmi.toLocaleString('en-IN')}). Please review and confirm agreement in your portal.`
+        : `Congratulations! Your solar loan of ₹${summary.principal.toLocaleString('en-IN')} at ${summary.annualInterestRate}% p.a. (${summary.durationMonths} months, EMI ₹${summary.monthlyEmi.toLocaleString('en-IN')}) has been approved and activated.`,
+      read: false,
+      createdAt: nowIso
+    });
+
+    invalidateDashboardCache();
+    res.json({
+      success: true,
+      message: customerNeedsConsent
+        ? 'Application approved with revised terms — sent to Customer for explicit agreement before activation.'
+        : 'Loan application approved and active EMI schedule generated.',
+      activationMode,
+      application: updatedApp,
+      summary
+    });
+  } catch (err) {
+    console.error('Review loan application error:', err);
+    res.status(400).json({ message: err.message || 'Failed to review loan application' });
+  }
+});
+
+// 14f. Owner Authorized Loan Term Adjustment (Enforces <=20% p.a., Audit Log, & Customer Agreement)
+router.put('/customers/:id/loan-terms', authenticateToken, authorizeRole(['admin']), validateBody(ownerAdjustLoanTermsSchema), async (req, res) => {
+  try {
+    const customer = (await db.findOne('customers', { _id: req.params.id })) || (await db.findOne('customers', { customerId: req.params.id }));
+    if (!customer) return res.status(404).json({ message: 'Customer not found' });
+
+    const settings = await getEmiSettings();
+    const rate = validateAnnualInterestRate(req.body.annualInterestRate);
+    if (rate > settings.maxAnnualInterestRate) {
+      return res.status(400).json({
+        message: `Annual interest rate (${rate}%) cannot exceed maximum limit of ${settings.maxAnnualInterestRate}% p.a.`
+      });
+    }
+
+    const downPayment = req.body.downPayment !== undefined ? Number(req.body.downPayment) : Number(customer.downPayment || 0);
+    const solarCost = Number(customer.solarCost || (Number(req.body.loanAmount) + downPayment));
+    const startDate = req.body.startDate || customer.loanStartDate || new Date().toISOString().split('T')[0];
+
+    const summary = calculateAnnualLoanSummary({
+      solarCost,
+      downPayment,
+      loanAmount: Number(req.body.loanAmount),
+      annualInterestRate: rate,
+      durationMonths: Number(req.body.emiDuration),
+      startDate
+    });
+
+    const nowIso = new Date().toISOString();
+    const revisionId = `REV-${Date.now().toString().slice(-6)}`;
+    const customerAgreed = req.body.customerAgreed === true;
+
+    if (!customerAgreed) {
+      const pendingTermRevision = {
+        revisionId,
+        status: 'Pending Customer Agreement',
+        solarCost,
+        downPayment: summary.downPayment,
+        loanAmount: summary.principal,
+        annualInterestRate: summary.annualInterestRate,
+        emiDuration: summary.durationMonths,
+        monthlyEmi: summary.monthlyEmi,
+        totalInterest: summary.totalInterest,
+        totalRepayment: summary.totalRepayment,
+        startDate,
+        proposedBy: req.user.username,
+        proposedAt: nowIso,
+        reason: req.body.reason
+      };
+
+      await db.updateOne('customers', { _id: customer._id }, { pendingTermRevision });
+      await logAdminAction(req.user.username, 'PROPOSE_LOAN_TERMS', customer.customerId, {
+        revisionId,
+        reason: req.body.reason,
+        proposedAnnualRate: summary.annualInterestRate,
+        proposedDuration: summary.durationMonths,
+        proposedLoanAmount: summary.principal,
+        awaitingCustomerAgreement: true
+      });
+      await db.create('notifications', {
+        customerId: customer.customerId,
+        role: 'customer',
+        type: 'LOAN_TERM_REVISION_PROPOSED',
+        title: 'Loan Term Revision Requires Your Agreement',
+        message: `Owner proposed updated loan terms (${summary.annualInterestRate}% p.a., ${summary.durationMonths} months, EMI ₹${summary.monthlyEmi.toLocaleString('en-IN')}). Review and confirm in your EMI Portal.`,
+        read: false,
+        createdAt: nowIso
+      });
+      invalidateDashboardCache();
+      return res.json({
+        success: true,
+        applied: false,
+        awaitingCustomerAgreement: true,
+        message: 'Proposed loan terms saved and sent to Customer for explicit agreement. Existing loan remains unchanged until accepted.',
+        pendingTermRevision
+      });
+    }
+
+    const paidEmis = (customer.emiSchedule || []).filter((e) => e.status === 'Paid');
+    const mergedSchedule = summary.schedule.map((row) => {
+      const existingPaid = paidEmis.find((p) => Number(p.emiNumber) === Number(row.emiNumber));
+      return existingPaid ? existingPaid : row;
+    });
+
+    const updatedCustomer = recalculateCustomerEmiStatus({
+      ...customer,
+      downPayment: summary.downPayment,
+      loanAmount: summary.principal,
+      interestRate: summary.annualInterestRate,
+      annualInterestRate: summary.annualInterestRate,
+      interestRateType: 'annual',
+      emiDuration: summary.durationMonths,
+      monthlyEmi: summary.monthlyEmi,
+      emiSchedule: mergedSchedule,
+      pendingTermRevision: null,
+      lastAgreedTermsAt: nowIso,
+      agreementHistory: [
+        ...(Array.isArray(customer.agreementHistory) ? customer.agreementHistory : []),
+        {
+          revisionId,
+          annualInterestRate: summary.annualInterestRate,
+          loanAmount: summary.principal,
+          emiDuration: summary.durationMonths,
+          monthlyEmi: summary.monthlyEmi,
+          proposedBy: req.user.username,
+          reason: req.body.reason,
+          agreementReference: req.body.agreementReference || 'Signed Customer Agreement Verified by Owner',
+          customerAgreedAt: nowIso
+        }
+      ]
+    }, new Date());
+
+    await db.updateOne('customers', { _id: customer._id }, updatedCustomer);
+    await logAdminAction(req.user.username, 'ADJUST_LOAN_TERMS', customer.customerId, {
+      revisionId,
+      previousRate: customer.interestRate,
+      newAnnualRate: summary.annualInterestRate,
+      previousDuration: customer.emiDuration,
+      newDuration: summary.durationMonths,
+      newMonthlyEmi: summary.monthlyEmi,
+      reason: req.body.reason,
+      agreementReference: req.body.agreementReference || 'Verified'
+    });
+    invalidateDashboardCache();
+
+    res.json({
+      success: true,
+      applied: true,
+      message: 'Loan terms updated with customer agreement & audit log.',
+      customer: updatedCustomer
+    });
+  } catch (err) {
+    console.error('Adjust loan terms error:', err);
+    res.status(400).json({ message: err.message || 'Failed to adjust loan terms' });
+  }
+});
+
+// 14g. Downloadable Receipt Endpoint for Owner
+router.get('/payments/:receiptId/receipt', authenticateToken, authorizeRole(['admin']), async (req, res) => {
+  try {
+    const { receiptId } = req.params;
+    const allPayments = await db.find('payments');
+    const payment = allPayments.find((p) => p.receiptId === receiptId || p._id === receiptId);
+    if (!payment) return res.status(404).json({ message: 'Receipt not found' });
+
+    const customer = await db.findOne('customers', { customerId: payment.customerId });
+    const html = renderDownloadableReceiptHtml({ payment, customer });
+    if (String(req.query.download || '') === '1' || String(req.query.format || '').toLowerCase() === 'html') {
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="MRS-SOLAR-Receipt-${payment.receiptId}.html"`);
+      return res.send(html);
+    }
+    res.json({ receipt: payment, html });
+  } catch (err) {
+    res.status(500).json({ message: 'Failed to generate receipt' });
   }
 });
 

@@ -1,16 +1,28 @@
 import express from 'express';
 import { db } from '../database/db.js';
 import { authenticateToken, authorizeRole } from '../middleware/auth.js';
-import { recalculateCustomerEmiStatus } from '../utils/calculations.js';
+import {
+  calculateAnnualLoanSummary,
+  recalculateCustomerEmiStatus
+} from '../utils/calculations.js';
 import { resolveCustomerDocumentUrls, maskAadhaar } from '../utils/storage.js';
 import { getActiveUpiAccount } from '../utils/upiConfig.js';
 import { calculateSolarStats, getFormattedDate } from '../utils/solarStats.js';
 import { enrichCustomerWithSubsidy } from '../utils/subsidyHelper.js';
+import {
+  computeCustomerLoanSnapshot,
+  getEmiSettings,
+  isDuplicateUtr,
+  renderDownloadableReceiptHtml
+} from '../utils/emiSettings.js';
 import { validateBody } from '../middleware/validate.js';
 import {
   customerAutopaySchema,
+  customerLoanAgreementSchema,
   customerSubmitUtrSchema,
   customerTicketSchema,
+  emiCalculateSchema,
+  loanApplicationCreateSchema,
   solarLogEntrySchema
 } from '../schemas/mrsSolarSchemas.js';
 
@@ -70,10 +82,30 @@ router.get('/dashboard', authenticateToken, authorizeRole(['customer']), async (
       }
     }
 
+    const [emiSettings, allApps] = await Promise.all([
+      getEmiSettings(),
+      db.find('loan_applications', { customerId })
+    ]);
+    const loanSnapshot = computeCustomerLoanSnapshot(enrichedCustomer, new Date());
+    if (Array.isArray(enrichedCustomer.emiSchedule)) {
+      enrichedCustomer.emiSchedule = enrichedCustomer.emiSchedule.map((emi) => ({
+        ...emi,
+        paymentReference: emi.paymentReference || `MRS-${customerId}-E${emi.emiNumber}`
+      }));
+    }
+    const loanApplications = [...allApps].sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+
     res.json({
       ...enrichedCustomer,
       solarStats,
       activeUpi,
+      emiSettings,
+      loanSnapshot,
+      loanApplications,
+      totalAmountPaid: loanSnapshot.totalAmountPaid,
+      remainingBalance: loanSnapshot.remainingBalance,
+      nextDueDate: loanSnapshot.nextDueDate,
+      rateInfo: loanSnapshot.rateInfo,
       referralDiscountAvailable: availableDiscount,
       activeReferralDiscount: appliedDiscountToNextEmi,
       referralStats: {
@@ -221,14 +253,33 @@ router.post('/notify-payment', authenticateToken, authorizeRole(['customer']), a
       return res.status(404).json({ message: 'Customer record not found' });
     }
 
-    const cleanUtr = utrNumber ? String(utrNumber).trim() : '';
+    const targetEmi = (customer.emiSchedule || []).find((e) => Number(e.emiNumber) === Number(emiNumber));
+    if (!targetEmi) {
+      return res.status(404).json({ message: `EMI #${emiNumber} not found` });
+    }
+    if (targetEmi.status === 'Paid') {
+      return res.status(409).json({ message: `EMI #${emiNumber} is already paid.` });
+    }
 
-    // Stamp requestingEmi and submittedUtr on customer record
+    const cleanUtr = utrNumber ? String(utrNumber).trim().toUpperCase() : '';
+    if (cleanUtr) {
+      const dupCheck = await isDuplicateUtr(cleanUtr, customerId, null);
+      if (dupCheck.duplicate) {
+        return res.status(409).json({
+          message: `Duplicate UTR blocked: UTR ${cleanUtr} has already been recorded or submitted.`
+        });
+      }
+    }
+
+    // Stamp requestingEmi and submittedUtr on customer record (Pending Owner verification)
     await db.updateOne('customers', { _id: customer._id }, {
       ...customer,
       requestingEmi: Number(emiNumber),
       submittedUtr: cleanUtr,
-      submittedUtrAt: new Date().toISOString()
+      submittedUtrAt: new Date().toISOString(),
+      submittedPaymentReference: `MRS-${customerId}-E${Number(emiNumber)}`,
+      utrStatus: 'Pending Verification',
+      utrRejectionReason: null
     });
 
     // Create an admin notification
@@ -254,14 +305,14 @@ router.post('/notify-payment', authenticateToken, authorizeRole(['customer']), a
   }
 });
 
-// 6. Direct UTR Submission endpoint
+// 6. Direct UTR Submission endpoint (Never auto-marks Paid; strictly requires verification + duplicate prevention)
 router.post('/submit-utr', authenticateToken, authorizeRole(['customer']), validateBody(customerSubmitUtrSchema), async (req, res) => {
   try {
     const customerId = req.user.customerId;
-    const { emiNumber, utrNumber, amount } = req.body;
+    const { emiNumber, utrNumber, amount, paymentApp, paymentReference, notes } = req.body;
 
     if (!emiNumber || !utrNumber) {
-      return res.status(400).json({ message: 'EMI number and 12-digit UTR number are required' });
+      return res.status(400).json({ message: 'EMI number and UTR / reference number are required' });
     }
 
     const customer = await db.findOne('customers', { customerId });
@@ -269,31 +320,69 @@ router.post('/submit-utr', authenticateToken, authorizeRole(['customer']), valid
       return res.status(404).json({ message: 'Customer record not found' });
     }
 
-    const cleanUtr = String(utrNumber).trim();
+    const targetEmi = (customer.emiSchedule || []).find((e) => Number(e.emiNumber) === Number(emiNumber));
+    if (!targetEmi) {
+      return res.status(404).json({ message: `EMI #${emiNumber} not found in your repayment schedule` });
+    }
+    if (targetEmi.status === 'Paid') {
+      return res.status(409).json({ message: `EMI #${emiNumber} is already paid and verified.` });
+    }
+
+    const cleanUtr = String(utrNumber).trim().toUpperCase();
+
+    if (
+      customer.requestingEmi === Number(emiNumber) &&
+      String(customer.submittedUtr || '').trim().toUpperCase() === cleanUtr &&
+      customer.utrStatus !== 'Rejected'
+    ) {
+      return res.status(409).json({
+        message: `Duplicate submission blocked: UTR ${cleanUtr} is already pending Owner verification for EMI #${emiNumber}.`
+      });
+    }
+
+    const dupCheck = await isDuplicateUtr(cleanUtr, customerId, null);
+    if (dupCheck.duplicate) {
+      return res.status(409).json({
+        message: `Duplicate payment reference rejected: UTR ${cleanUtr} has already been recorded for another payment.`
+      });
+    }
+
+    const refCode = paymentReference || `MRS-${customerId}-E${Number(emiNumber)}`;
+    const submittedAt = new Date().toISOString();
 
     await db.updateOne('customers', { _id: customer._id }, {
       ...customer,
       requestingEmi: Number(emiNumber),
       submittedUtr: cleanUtr,
-      submittedUtrAt: new Date().toISOString()
+      submittedUtrAt: submittedAt,
+      submittedPaymentApp: paymentApp || 'UPI',
+      submittedPaymentReference: refCode,
+      submittedAmount: amount ? Number(amount) : Number(targetEmi.totalOutstanding ?? targetEmi.emiAmount ?? 0),
+      submittedPaymentNotes: notes || '',
+      utrStatus: 'Pending Verification',
+      utrRejectionReason: null
     });
 
     await db.create('notifications', {
       role: 'admin',
       type: 'PAYMENT_SUBMITTED',
-      title: 'UPI UTR Submitted for Verification',
-      message: `Customer ${customer.fullName} (${customerId}) submitted UPI UTR ${cleanUtr} for EMI #${emiNumber} (₹${amount || 'Due'}).`,
+      title: 'UPI / Bank UTR Submitted for Verification',
+      message: `Customer ${customer.fullName} (${customerId}) submitted ${paymentApp || 'UPI'} UTR ${cleanUtr} for EMI #${emiNumber} (Ref: ${refCode}). Verification required before marking Paid.`,
       customerId,
       emiNumber: Number(emiNumber),
       utrNumber: cleanUtr,
+      paymentReference: refCode,
       read: false,
-      createdAt: new Date().toISOString()
+      createdAt: submittedAt
     });
 
     res.json({
       success: true,
-      message: `UPI UTR ${cleanUtr} submitted successfully. Owner/Staff will verify and approve your receipt.`,
-      utrNumber: cleanUtr
+      message: `UTR ${cleanUtr} submitted and queued for Owner verification. Payment status remains Pending until verified.`,
+      utrNumber: cleanUtr,
+      paymentReference: refCode,
+      utrStatus: 'Pending Verification',
+      emiStatus: targetEmi.status
     });
   } catch (error) {
     console.error('Submit UTR error:', error);
@@ -450,6 +539,263 @@ router.post('/autopay', authenticateToken, authorizeRole(['customer']), validate
   } catch (err) {
     console.error('Error saving AutoPay:', err);
     res.status(500).json({ message: 'Failed to update AutoPay settings.' });
+  }
+});
+
+// 10. Customer Smart EMI Calculator, Loan Applications, Term Agreement & Receipt Download
+router.get('/emi/settings', authenticateToken, authorizeRole(['customer']), async (req, res) => {
+  try {
+    const settings = await getEmiSettings();
+    res.json(settings);
+  } catch (err) {
+    res.status(500).json({ message: 'Failed to load EMI settings' });
+  }
+});
+
+router.post('/emi/calculate', authenticateToken, authorizeRole(['customer']), validateBody(emiCalculateSchema), async (req, res) => {
+  try {
+    const settings = await getEmiSettings();
+    const { solarCost = 0, downPayment = 0, loanAmount, annualInterestRate, emiDuration, startDate } = req.body;
+    const requestedRate = Number(annualInterestRate);
+    if (requestedRate > settings.maxAnnualInterestRate) {
+      return res.status(400).json({
+        message: `Annual interest rate (${requestedRate}%) cannot exceed the permitted maximum of ${settings.maxAnnualInterestRate}% per annum.`
+      });
+    }
+    const summary = calculateAnnualLoanSummary({
+      solarCost,
+      downPayment,
+      loanAmount,
+      annualInterestRate: requestedRate,
+      durationMonths: Number(emiDuration),
+      startDate
+    });
+    res.json({ success: true, summary, maxAnnualInterestRate: settings.maxAnnualInterestRate });
+  } catch (err) {
+    res.status(400).json({ message: err.message || 'Invalid EMI calculation inputs' });
+  }
+});
+
+router.get('/loan-applications', authenticateToken, authorizeRole(['customer']), async (req, res) => {
+  try {
+    const apps = await db.find('loan_applications', { customerId: req.user.customerId });
+    apps.sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+    res.json(apps);
+  } catch (err) {
+    res.status(500).json({ message: 'Failed to load loan applications' });
+  }
+});
+
+router.post('/loan-applications', authenticateToken, authorizeRole(['customer']), validateBody(loanApplicationCreateSchema), async (req, res) => {
+  try {
+    const customerId = req.user.customerId;
+    const customer = await db.findOne('customers', { customerId });
+    if (!customer) return res.status(404).json({ message: 'Customer record not found' });
+
+    const settings = await getEmiSettings();
+    const requestedRate = Number(req.body.annualInterestRate);
+    if (requestedRate > settings.maxAnnualInterestRate) {
+      return res.status(400).json({
+        message: `Requested rate ${requestedRate}% p.a. exceeds maximum allowed limit of ${settings.maxAnnualInterestRate}% p.a.`
+      });
+    }
+
+    const summary = calculateAnnualLoanSummary({
+      solarCost: req.body.solarCost,
+      downPayment: req.body.downPayment || 0,
+      loanAmount: req.body.loanAmount,
+      annualInterestRate: requestedRate,
+      durationMonths: Number(req.body.emiDuration),
+      startDate: req.body.preferredStartDate || new Date().toISOString().split('T')[0]
+    });
+
+    const applicationId = `APP-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
+    const nowIso = new Date().toISOString();
+
+    const record = await db.create('loan_applications', {
+      applicationId,
+      customerId,
+      customerName: customer.fullName,
+      mobileNumber: customer.mobileNumber,
+      solarCost: summary.solarCost,
+      downPayment: summary.downPayment,
+      loanAmount: summary.principal,
+      annualInterestRate: summary.annualInterestRate,
+      emiDuration: summary.durationMonths,
+      monthlyEmi: summary.monthlyEmi,
+      totalInterest: summary.totalInterest,
+      totalRepayment: summary.totalRepayment,
+      preferredStartDate: req.body.preferredStartDate || new Date().toISOString().split('T')[0],
+      customerAgreed: true,
+      customerAgreedAt: nowIso,
+      batteryFreeSolar: true,
+      remarks: req.body.remarks || '',
+      status: 'Pending Owner Approval',
+      createdAt: nowIso,
+      updatedAt: nowIso
+    });
+
+    await db.create('notifications', {
+      role: 'admin',
+      customerId,
+      type: 'LOAN_APPLICATION_SUBMITTED',
+      title: 'New Solar Loan Application',
+      message: `${customer.fullName} (${customerId}) applied for ₹${summary.principal.toLocaleString('en-IN')} at ${summary.annualInterestRate}% p.a. (${summary.durationMonths} months). Monthly EMI: ₹${summary.monthlyEmi.toLocaleString('en-IN')}.`,
+      read: false,
+      createdAt: nowIso
+    });
+
+    res.status(201).json({
+      success: true,
+      message: 'Solar loan application submitted with your confirmed rate agreement. Awaiting Owner review.',
+      application: record,
+      summary
+    });
+  } catch (err) {
+    console.error('Customer loan application error:', err);
+    res.status(400).json({ message: err.message || 'Failed to submit loan application' });
+  }
+});
+
+router.post('/loan-agreement', authenticateToken, authorizeRole(['customer']), validateBody(customerLoanAgreementSchema), async (req, res) => {
+  try {
+    const customerId = req.user.customerId;
+    const customer = await db.findOne('customers', { customerId });
+    if (!customer) return res.status(404).json({ message: 'Customer not found' });
+
+    const pending = customer.pendingTermRevision;
+    if (!pending || pending.status !== 'Pending Customer Agreement') {
+      return res.status(400).json({ message: 'No pending loan term revision found for your agreement.' });
+    }
+    if (req.body.revisionId && pending.revisionId !== req.body.revisionId) {
+      return res.status(400).json({ message: 'Revision ID mismatch. Please refresh and review the latest proposed terms.' });
+    }
+
+    const summary = calculateAnnualLoanSummary({
+      solarCost: pending.solarCost ?? customer.solarCost ?? 0,
+      downPayment: pending.downPayment ?? customer.downPayment ?? 0,
+      loanAmount: pending.loanAmount,
+      annualInterestRate: pending.annualInterestRate,
+      durationMonths: pending.emiDuration,
+      startDate: pending.startDate || customer.loanStartDate || new Date().toISOString().split('T')[0]
+    });
+
+    const paidEmis = (customer.emiSchedule || []).filter((e) => e.status === 'Paid');
+    const updatedSchedule = summary.schedule.map((row) => {
+      const existingPaid = paidEmis.find((p) => Number(p.emiNumber) === Number(row.emiNumber));
+      return existingPaid ? existingPaid : row;
+    });
+
+    const nowIso = new Date().toISOString();
+    const updatedCustomer = recalculateCustomerEmiStatus({
+      ...customer,
+      downPayment: summary.downPayment,
+      loanAmount: summary.principal,
+      interestRate: summary.annualInterestRate,
+      annualInterestRate: summary.annualInterestRate,
+      interestRateType: 'annual',
+      emiDuration: summary.durationMonths,
+      monthlyEmi: summary.monthlyEmi,
+      emiSchedule: updatedSchedule,
+      pendingTermRevision: null,
+      lastAgreedTermsAt: nowIso,
+      agreementHistory: [
+        ...(Array.isArray(customer.agreementHistory) ? customer.agreementHistory : []),
+        {
+          revisionId: pending.revisionId,
+          annualInterestRate: summary.annualInterestRate,
+          loanAmount: summary.principal,
+          emiDuration: summary.durationMonths,
+          monthlyEmi: summary.monthlyEmi,
+          proposedBy: pending.proposedBy,
+          reason: pending.reason,
+          customerAgreedAt: nowIso,
+          customerRemarks: req.body.remarks || 'Agreed via Customer Portal'
+        }
+      ]
+    }, new Date());
+
+    await db.updateOne('customers', { _id: customer._id }, updatedCustomer);
+    await db.create('audit_logs', {
+      action: 'CUSTOMER_AGREED_LOAN_TERMS',
+      adminUser: customerId,
+      targetCustomerId: customerId,
+      details: { revisionId: pending.revisionId, annualInterestRate: summary.annualInterestRate, monthlyEmi: summary.monthlyEmi },
+      timestamp: nowIso
+    });
+    await db.create('notifications', {
+      role: 'admin',
+      customerId,
+      type: 'LOAN_TERMS_AGREED',
+      title: 'Customer Confirmed Loan Terms',
+      message: `${customer.fullName} (${customerId}) explicitly agreed to updated terms: ${summary.annualInterestRate}% p.a., ${summary.durationMonths} months (EMI ₹${summary.monthlyEmi.toLocaleString('en-IN')}).`,
+      read: false,
+      createdAt: nowIso
+    });
+
+    res.json({
+      success: true,
+      message: 'New solar loan terms confirmed and activated.',
+      customer: updatedCustomer
+    });
+  } catch (err) {
+    console.error('Customer loan agreement error:', err);
+    res.status(400).json({ message: err.message || 'Failed to confirm loan terms' });
+  }
+});
+
+router.get('/payments/:receiptId/receipt', authenticateToken, authorizeRole(['customer']), async (req, res) => {
+  try {
+    const customerId = req.user.customerId;
+    const { receiptId } = req.params;
+    const customer = await db.findOne('customers', { customerId });
+    if (!customer) return res.status(404).json({ message: 'Customer not found' });
+
+    const customerPayments = await db.find('payments', { customerId });
+    let payment = customerPayments.find(
+      (p) => p.receiptId === receiptId || p._id === receiptId
+    );
+
+    if (!payment && String(receiptId).startsWith('EMI-')) {
+      const emiNum = Number(String(receiptId).replace('EMI-', ''));
+      const paidEmi = (customer.emiSchedule || []).find(
+        (e) => Number(e.emiNumber) === emiNum && e.status === 'Paid'
+      );
+      if (paidEmi) {
+        payment = {
+          receiptId: `REC-${customerId}-E${emiNum}`,
+          customerId,
+          customerName: customer.fullName,
+          emiNumber: emiNum,
+          paymentDate: paidEmi.paidDate || paidEmi.dueDate,
+          paidAmount: Number(paidEmi.paidAmount || paidEmi.emiAmount || 0),
+          baseEmiAmount: Number(paidEmi.emiAmount || 0),
+          principalPaid: Number(paidEmi.principalPaid || 0),
+          interestPaid: Number(paidEmi.interestPaid || 0),
+          lateFeePaid: Number(paidEmi.lateFee || 0),
+          utrNumber: paidEmi.utrNumber || '',
+          paymentReference: paidEmi.paymentReference || `MRS-${customerId}-E${emiNum}`,
+          status: 'Paid & Verified',
+          remarks: paidEmi.remarks || 'Verified EMI payment'
+        };
+      }
+    }
+
+    if (!payment) {
+      return res.status(404).json({ message: 'Verified receipt not found for your account' });
+    }
+
+    const html = renderDownloadableReceiptHtml({ payment, customer });
+    if (String(req.query.download || '') === '1' || String(req.query.format || '').toLowerCase() === 'html') {
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="MRS-SOLAR-Receipt-${payment.receiptId}.html"`);
+      return res.send(html);
+    }
+
+    res.json({ receipt: payment, html });
+  } catch (err) {
+    console.error('Customer receipt download error:', err);
+    res.status(500).json({ message: 'Failed to load payment receipt' });
   }
 });
 

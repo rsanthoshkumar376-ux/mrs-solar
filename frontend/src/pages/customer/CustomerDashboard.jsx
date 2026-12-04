@@ -32,6 +32,8 @@ import ServiceTicketModal from '../../components/ServiceTicketModal.jsx';
 import SolarCalculatorModal from '../../components/SolarCalculatorModal.jsx';
 import AutoPayModal from '../../components/AutoPayModal.jsx';
 import AiImageUploadModal from '../../components/AiImageUploadModal.jsx';
+import SmartEmiCalculatorPanel from '../../components/SmartEmiCalculatorPanel.jsx';
+import { formatInterestRateLabel } from '../../utils/emiCalculator.js';
 import { trackEvent, useFeatureFlag } from '../../utils/posthog.js';
 import { SolarKpiCard, SolarLoadingState } from '../../components/MotionPrimitives.jsx';
 
@@ -84,11 +86,11 @@ export default function CustomerDashboard() {
   const t = translations[lang] || translations.en;
   const isTa = lang === 'ta';
   
-  // Amortisation Calculator States (Live EMI Calculator)
-  const [calcCost, setCalcCost] = useState(150000);
-  const [calcDownPayment, setCalcDownPayment] = useState(30000);
-  const [calcMonths, setCalcMonths] = useState(12);
-  const [calcEmiResult, setCalcEmiResult] = useState(0);
+  const [selectedPaymentApp, setSelectedPaymentApp] = useState('Google Pay');
+  const [submittingLoanApp, setSubmittingLoanApp] = useState(false);
+  const [acceptingTerms, setAcceptingTerms] = useState(false);
+  const [loanActionMsg, setLoanActionMsg] = useState('');
+  const [utrErrorMsg, setUtrErrorMsg] = useState('');
 
   const fetchDashboardData = async () => {
     try {
@@ -98,6 +100,56 @@ export default function CustomerDashboard() {
       console.error('Error fetching customer dashboard:', error);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleLoanApplicationSubmit = async (payload) => {
+    setSubmittingLoanApp(true);
+    setLoanActionMsg('');
+    try {
+      const res = await api.post('/customer/loan-applications', payload);
+      setLoanActionMsg(res.data?.message || 'Solar loan application submitted for Owner approval.');
+      await fetchDashboardData();
+    } catch (err) {
+      alert(err.response?.data?.message || 'Failed to submit solar loan application.');
+    } finally {
+      setSubmittingLoanApp(false);
+    }
+  };
+
+  const handleAcceptPendingTerms = async () => {
+    const rev = customer?.pendingTermRevision;
+    if (!rev) return;
+    setAcceptingTerms(true);
+    try {
+      const res = await api.post('/customer/loan-agreement', {
+        revisionId: rev.revisionId,
+        agreed: true,
+        remarks: 'Accepted in Customer EMI Portal'
+      });
+      setLoanActionMsg(res.data?.message || 'New solar loan terms confirmed and activated.');
+      await fetchDashboardData();
+    } catch (err) {
+      alert(err.response?.data?.message || 'Could not confirm loan terms.');
+    } finally {
+      setAcceptingTerms(false);
+    }
+  };
+
+  const handleDownloadEmiReceipt = async (emi) => {
+    try {
+      const res = await api.get(`/customer/payments/EMI-${emi.emiNumber}/receipt?download=1`, { responseType: 'blob' });
+      const blob = new Blob([res.data], { type: 'text/html;charset=utf-8' });
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `MRS-SOLAR-${customer?.customerId || 'RECEIPT'}-EMI-${emi.emiNumber}.html`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err) {
+      alert(err.response?.data?.message || 'Receipt is available once Owner verifies this installment.');
     }
   };
 
@@ -139,19 +191,6 @@ export default function CustomerDashboard() {
       trackEvent('customer_statement_viewed', { portal_section: 'customer', doc_view: 'statement_modal' });
     }
   }, [showStatementModal]);
-
-  // Update live calculator result
-  useEffect(() => {
-    const principal = calcCost - calcDownPayment;
-    const r = 0.02; // 2% per month
-    const n = calcMonths;
-    if (principal > 0 && n > 0) {
-      const emi = (principal * r * Math.pow(1 + r, n)) / (Math.pow(1 + r, n) - 1);
-      setCalcEmiResult(Math.round(emi * 100) / 100);
-    } else {
-      setCalcEmiResult(0);
-    }
-  }, [calcCost, calcDownPayment, calcMonths]);
 
   const copyPaymentLink = (emiToPay = selectedEmi) => {
     if (!emiToPay) return;
@@ -543,6 +582,86 @@ export default function CustomerDashboard() {
       {/* ============================================================== */}
       {activeFolder === 'payments' && (
         <div className="space-y-6 animate-fade-in">
+
+          {/* PENDING TERM REVISION AGREEMENT BANNER (Rule: explicit customer agreement before modifying terms) */}
+          {customer?.pendingTermRevision?.status === 'Pending Customer Agreement' && (
+            <div className="rounded-3xl p-5 sm:p-6 bg-amber-50 dark:bg-amber-950/40 border-2 border-amber-400 dark:border-amber-700 shadow-md space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <span className="text-[11px] font-black uppercase tracking-wider text-amber-700 dark:text-amber-300">
+                    Customer Agreement Required Before Loan Modification
+                  </span>
+                  <h4 className="text-base sm:text-lg font-black text-slate-900 dark:text-white mt-0.5">
+                    Proposed Solar Loan Revision ({customer.pendingTermRevision.annualInterestRate}% p.a. • {customer.pendingTermRevision.emiDuration} Months)
+                  </h4>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
+                    Principal: <strong>{formatCurrency(customer.pendingTermRevision.loanAmount)}</strong> &bull;
+                    New Monthly EMI: <strong>{formatCurrency(customer.pendingTermRevision.monthlyEmi)}</strong> &bull;
+                    Total Interest: <strong>{formatCurrency(customer.pendingTermRevision.totalInterest)}</strong> &bull;
+                    Total Repayment: <strong>{formatCurrency(customer.pendingTermRevision.totalRepayment)}</strong>
+                  </p>
+                  <p className="text-[11px] text-amber-800 dark:text-amber-300 mt-1">
+                    Owner Note: {customer.pendingTermRevision.reason}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={acceptingTerms}
+                  onClick={handleAcceptPendingTerms}
+                  className="px-5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs shadow-md shrink-0 disabled:opacity-60"
+                >
+                  {acceptingTerms ? 'Confirming...' : 'I Review & Agree to Updated Terms'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {loanActionMsg && (
+            <div className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-bold flex items-center justify-between">
+              <span>{loanActionMsg}</span>
+              <button type="button" onClick={() => setLoanActionMsg('')}><X className="w-4 h-4" /></button>
+            </div>
+          )}
+
+          {/* CUSTOMER EMI OVERVIEW KPI SUMMARY STRIP */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+            <div className="glass-premium rounded-2xl p-4 border border-slate-200/60 dark:border-slate-800/60">
+              <span className="text-[10px] font-bold uppercase text-slate-400 block">Total Loan Amount</span>
+              <span className="text-base sm:text-lg font-black text-slate-800 dark:text-white mt-1 block font-mono">
+                {formatCurrency(customer.loanSnapshot?.loanAmount ?? customer.loanAmount ?? 0, false)}
+              </span>
+            </div>
+            <div className="glass-premium rounded-2xl p-4 border border-slate-200/60 dark:border-slate-800/60">
+              <span className="text-[10px] font-bold uppercase text-slate-400 block">Monthly EMI</span>
+              <span className="text-base sm:text-lg font-black text-teal-600 dark:text-teal-400 mt-1 block font-mono">
+                {formatCurrency(customer.loanSnapshot?.monthlyEmi ?? customer.monthlyEmi ?? 0)}
+              </span>
+            </div>
+            <div className="glass-premium rounded-2xl p-4 border border-slate-200/60 dark:border-slate-800/60">
+              <span className="text-[10px] font-bold uppercase text-slate-400 block">Interest Rate</span>
+              <span className="text-sm sm:text-base font-black text-indigo-600 dark:text-indigo-400 mt-1 block">
+                {formatInterestRateLabel(customer)}
+              </span>
+            </div>
+            <div className="glass-premium rounded-2xl p-4 border border-slate-200/60 dark:border-slate-800/60">
+              <span className="text-[10px] font-bold uppercase text-slate-400 block">Next EMI Due Date</span>
+              <span className="text-sm sm:text-base font-black text-slate-800 dark:text-white mt-1 block">
+                {customer.nextDueDate ? formatDate(customer.nextDueDate) : 'All Settled'}
+              </span>
+            </div>
+            <div className="glass-premium rounded-2xl p-4 border border-slate-200/60 dark:border-slate-800/60">
+              <span className="text-[10px] font-bold uppercase text-slate-400 block">Total Amount Paid</span>
+              <span className="text-base sm:text-lg font-black text-emerald-600 dark:text-emerald-400 mt-1 block font-mono">
+                {formatCurrency(customer.totalAmountPaid ?? customer.loanSnapshot?.totalAmountPaid ?? 0)}
+              </span>
+            </div>
+            <div className="glass-premium rounded-2xl p-4 border border-slate-200/60 dark:border-slate-800/60">
+              <span className="text-[10px] font-bold uppercase text-slate-400 block">Remaining Balance</span>
+              <span className="text-base sm:text-lg font-black text-amber-600 dark:text-amber-400 mt-1 block font-mono">
+                {formatCurrency(customer.remainingBalance ?? customer.totalOutstandingAmount ?? 0)}
+              </span>
+            </div>
+          </div>
           
           {/* AUTOPAY BANNER & SETUP CARD */}
           <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-blue-950 rounded-3xl p-5 sm:p-7 text-white shadow-xl border border-indigo-500/30 relative overflow-hidden">
@@ -849,42 +968,86 @@ export default function CustomerDashboard() {
 
                   {/* Bank & UTR Reference Box */}
                   <div className="space-y-3 pt-3 border-t border-slate-200/60 dark:border-slate-800/60">
-                    <div className="bg-white dark:bg-slate-950 p-3 rounded-xl border border-slate-200/50 dark:border-slate-800/50 space-y-1">
+                    <div className="bg-white dark:bg-slate-950 p-3.5 rounded-xl border border-slate-200/50 dark:border-slate-800/50 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
+                        <span className="font-bold text-slate-600 dark:text-slate-300">Payment Ref:</span>
+                        <span className="font-mono font-black text-teal-600 dark:text-teal-400">
+                          {nextPendingEmi.paymentReference || `MRS-${customer.customerId}-E${nextPendingEmi.emiNumber}`}
+                        </span>
+                      </div>
+
+                      {customer.submittedUtr && Number(customer.requestingEmi) === Number(nextPendingEmi.emiNumber) && (
+                        <div className={`p-2 rounded-lg text-[11px] font-bold border ${
+                          customer.utrStatus === 'Rejected'
+                            ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                            : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                        }`}>
+                          {customer.utrStatus === 'Rejected'
+                            ? `Rejected UTR (${customer.submittedUtr}): ${customer.utrRejectionReason || 'Could not verify with bank. Submit a valid UTR.'}`
+                            : `UTR ${customer.submittedUtr} submitted — Pending Owner Verification (Not marked Paid until verified).`}
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <label className="font-bold text-slate-600 dark:text-slate-300">Method:</label>
+                        <select
+                          value={selectedPaymentApp}
+                          onChange={(e) => setSelectedPaymentApp(e.target.value)}
+                          className="px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 outline-none"
+                        >
+                          <option value="Google Pay">Google Pay</option>
+                          <option value="PhonePe">PhonePe</option>
+                          <option value="Paytm">Paytm</option>
+                          <option value="Bank Transfer">Manual Bank Transfer (NEFT/IMPS)</option>
+                        </select>
+                      </div>
+
                       <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                        {t.enterUtr || 'After Payment, Enter 12-Digit UPI UTR:'}
+                        {t.enterUtr || 'After Payment, Enter UTR / Bank Ref No:'}
                       </label>
                       <div className="flex gap-2">
                         <input
                           type="text"
-                          maxLength={16}
+                          maxLength={25}
                           value={customerUtr}
-                          onChange={(e) => setCustomerUtr(e.target.value.replace(/[^0-9a-zA-Z]/g, ''))}
-                          placeholder="12-digit UTR No"
+                          onChange={(e) => {
+                            setUtrErrorMsg('');
+                            setCustomerUtr(e.target.value.replace(/[^0-9a-zA-Z]/g, ''));
+                          }}
+                          placeholder="12-digit UTR / Bank Ref"
                           className="flex-1 px-3 py-1.5 text-xs font-mono font-bold bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg outline-none focus:ring-1 focus:ring-teal-500 text-slate-800 dark:text-white"
                         />
                         <button
                           type="button"
-                          disabled={submittingUtr}
+                          disabled={submittingUtr || !customerUtr.trim()}
                           onClick={async () => {
                             setSubmittingUtr(true);
+                            setUtrErrorMsg('');
                             try {
-                              await api.post('/customer/notify-payment', { 
+                              const res = await api.post('/customer/submit-utr', {
                                 emiNumber: nextPendingEmi.emiNumber,
-                                utrNumber: customerUtr ? customerUtr.trim() : undefined
+                                utrNumber: customerUtr.trim(),
+                                amount: getPayableAmount(nextPendingEmi),
+                                paymentApp: selectedPaymentApp,
+                                paymentReference: nextPendingEmi.paymentReference || `MRS-${customer.customerId}-E${nextPendingEmi.emiNumber}`
                               });
-                              alert(lang === 'ta' ? 'கட்டண அறிவிப்பு அனுப்பப்பட்டது! நிர்வாகி சரிபார்த்து ரசீதை உறுதி செய்வார்.' : "Payment notification sent! Admin will verify and confirm your receipt.");
-                              fetchDashboardData();
+                              setCustomerUtr('');
+                              setLoanActionMsg(res.data?.message || 'UTR submitted for Owner verification.');
+                              await fetchDashboardData();
                             } catch (err) {
-                              alert(lang === 'ta' ? 'கட்டண விபரம் பதிவு செய்யப்பட்டது.' : "Payment recorded! Administrator will verify shortly.");
+                              setUtrErrorMsg(err.response?.data?.message || 'Failed to submit UTR.');
                             } finally {
                               setSubmittingUtr(false);
                             }
                           }}
-                          className="px-3 py-1.5 bg-teal-600 hover:bg-teal-500 text-white font-bold rounded-lg text-xs transition-colors shrink-0"
+                          className="px-3 py-1.5 bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white font-bold rounded-lg text-xs transition-colors shrink-0"
                         >
-                          {submittingUtr ? '...' : 'Notify'}
+                          {submittingUtr ? '...' : 'Submit UTR'}
                         </button>
                       </div>
+                      {utrErrorMsg && (
+                        <p className="text-[11px] font-bold text-rose-600 dark:text-rose-400">{utrErrorMsg}</p>
+                      )}
                     </div>
                   </div>
 
@@ -930,6 +1093,9 @@ export default function CustomerDashboard() {
                 } else if (emi.status === 'Overdue') {
                   color = 'bg-red-50 text-red-600 border-red-200 dark:bg-red-950/20 dark:text-red-400 dark:border-red-900/50 animate-pulse';
                   statusText = t.statusOverdue;
+                } else if (emi.status === 'Partially Paid') {
+                  color = 'bg-sky-50 text-sky-600 border-sky-200 dark:bg-sky-950/20 dark:text-sky-400 dark:border-sky-900/50';
+                  statusText = 'Partially Paid';
                 } else if (emi.status === 'Due Soon') {
                   color = 'bg-orange-50 text-orange-600 border-orange-200 dark:bg-orange-950/20 dark:text-orange-400 dark:border-orange-900/50';
                   statusText = t.statusDueSoon;
@@ -944,7 +1110,7 @@ export default function CustomerDashboard() {
                       }
                     }}
                     className={`border rounded-xl p-2.5 text-center flex flex-col items-center justify-center transition-all hover:scale-105 cursor-pointer ${color}`}
-                    title={`Due: ${formatDate(emi.dueDate)}\nAmount: ${formatCurrency(emi.emiAmount + (emi.lateFee || 0))}\nClick to pay`}
+                    title={`Due: ${formatDate(emi.dueDate)}\nAmount: ${formatCurrency(emi.emiAmount + (emi.lateFee || 0))}\nRef: ${emi.paymentReference || `MRS-${customer.customerId}-E${emi.emiNumber}`}`}
                   >
                     <span className="text-[10px] uppercase font-bold tracking-wider opacity-85">{t.emiLabel}</span>
                     <span className="text-lg font-black mt-0.5">#{emi.emiNumber}</span>
@@ -952,6 +1118,101 @@ export default function CustomerDashboard() {
                   </div>
                 );
               })}
+            </div>
+          </div>
+
+          {/* COMPLETE UPCOMING & FULL EMI REPAYMENT SCHEDULE */}
+          <div className="glass-premium rounded-3xl p-5 sm:p-6 shadow-sm space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200/50 dark:border-slate-800/50">
+              <div>
+                <h3 className="font-bold text-base sm:text-lg text-slate-800 dark:text-white">
+                  {lang === 'ta' ? 'முழு EMI அட்டவணை & ரசீதுகள்' : 'Complete EMI Schedule & Payment Receipts'}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Interest Rate: <strong>{formatInterestRateLabel(customer)}</strong> &bull; Total Expected: <strong>{formatCurrency(customer.loanSnapshot?.totalExpectedRepayment ?? 0)}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => navigate('/customer/payments')}
+                className="px-3.5 py-1.5 rounded-xl bg-teal-50 dark:bg-teal-950/40 text-teal-600 dark:text-teal-400 text-xs font-bold border border-teal-200/50 dark:border-teal-800/50 hover:bg-teal-100 transition-colors"
+              >
+                Full Payment History & Receipts →
+              </button>
+            </div>
+            <div className="overflow-x-auto max-h-96 overflow-y-auto rounded-2xl border border-slate-200/60 dark:border-slate-800/60">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead className="bg-slate-100 dark:bg-slate-900 text-slate-500 dark:text-slate-400 sticky top-0 uppercase text-[11px]">
+                  <tr>
+                    <th className="px-3.5 py-2.5">EMI</th>
+                    <th className="px-3.5 py-2.5">Due Date</th>
+                    <th className="px-3.5 py-2.5">Unique Payment Ref</th>
+                    <th className="px-3.5 py-2.5 text-right">Principal</th>
+                    <th className="px-3.5 py-2.5 text-right">Interest</th>
+                    <th className="px-3.5 py-2.5 text-right">Late Fee</th>
+                    <th className="px-3.5 py-2.5 text-right">EMI / Paid</th>
+                    <th className="px-3.5 py-2.5">Status</th>
+                    <th className="px-3.5 py-2.5 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {emiSchedule.map((emi) => {
+                    const isPendingUtr = customer.submittedUtr && Number(customer.requestingEmi) === Number(emi.emiNumber) && customer.utrStatus !== 'Rejected' && emi.status !== 'Paid';
+                    return (
+                      <tr key={emi.emiNumber} className="hover:bg-slate-50/60 dark:hover:bg-slate-900/30">
+                        <td className="px-3.5 py-2.5 font-black text-slate-800 dark:text-white">#{emi.emiNumber}</td>
+                        <td className="px-3.5 py-2.5 font-mono text-slate-600 dark:text-slate-300">{formatDate(emi.dueDate)}</td>
+                        <td className="px-3.5 py-2.5 font-mono text-[11px] text-teal-600 dark:text-teal-400">
+                          {emi.paymentReference || `MRS-${customer.customerId}-E${emi.emiNumber}`}
+                        </td>
+                        <td className="px-3.5 py-2.5 text-right font-mono">{formatCurrency(emi.principalPaid)}</td>
+                        <td className="px-3.5 py-2.5 text-right font-mono text-amber-600 dark:text-amber-400">{formatCurrency(emi.interestPaid)}</td>
+                        <td className="px-3.5 py-2.5 text-right font-mono text-rose-500">{emi.lateFee > 0 ? formatCurrency(emi.lateFee) : '—'}</td>
+                        <td className="px-3.5 py-2.5 text-right font-mono font-bold text-slate-800 dark:text-white">
+                          {emi.status === 'Paid' ? formatCurrency(emi.paidAmount || emi.emiAmount) : formatCurrency((emi.emiAmount || 0) + (emi.lateFee || 0))}
+                        </td>
+                        <td className="px-3.5 py-2.5">
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                            emi.status === 'Paid'
+                              ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                              : emi.status === 'Overdue'
+                              ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300'
+                              : emi.status === 'Partially Paid'
+                              ? 'bg-sky-50 text-sky-700 dark:bg-sky-950/40 dark:text-sky-300'
+                              : 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300'
+                          }`}>
+                            {emi.status}
+                          </span>
+                          {isPendingUtr && (
+                            <span className="block text-[9px] text-indigo-500 font-bold mt-0.5">
+                              UTR Verifying: {customer.submittedUtr}
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-3.5 py-2.5 text-right">
+                          {emi.status === 'Paid' ? (
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadEmiReceipt(emi)}
+                              className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-bold text-[11px] hover:bg-emerald-100"
+                            >
+                              Receipt
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => openPaymentModal(emi)}
+                              className="px-2.5 py-1 rounded-lg bg-teal-600 hover:bg-teal-700 text-white font-bold text-[11px]"
+                            >
+                              Pay / UTR
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
           </div>
 
@@ -999,95 +1260,48 @@ export default function CustomerDashboard() {
               </div>
             </div>
 
-            {/* Panel: Interactive Loan Amortization Calculator */}
-            <div className="glass-premium rounded-3xl p-6 shadow-sm space-y-6">
-              <div className="flex items-center space-x-2 pb-3 border-b border-slate-200/50 dark:border-slate-800/50">
-                <Calculator className="w-5 h-5 text-teal-600 dark:text-teal-400" />
-                <h3 className="font-bold text-slate-800 dark:text-white">{t.calculatorTitle}</h3>
-              </div>
-              
-              <div className="space-y-4 text-sm">
-                <div>
-                  <div className="flex justify-between mb-1 text-xs">
-                    <span className="text-slate-500">{t.projectCostLabel}</span>
-                    <span className="font-bold text-slate-800 dark:text-white">{formatCurrency(calcCost, false)}</span>
-                  </div>
-                  <input
-                    type="range"
-                    min="50000"
-                    max="500000"
-                    step="10000"
-                    value={calcCost}
-                    onChange={(e) => setCalcCost(Number(e.target.value))}
-                    className="w-full h-1.5 bg-slate-200 dark:bg-slate-800 rounded-lg appearance-none cursor-pointer accent-teal-600"
-                  />
-                </div>
+            {/* Panel: Interactive Smart EMI Calculator & Loan Applications (0% - 20% p.a.) */}
+            <div className="space-y-4">
+              <SmartEmiCalculatorPanel
+                initialSolarCost={Number(customer.solarCost || 120000)}
+                initialDownPayment={Number(customer.downPayment || 20000)}
+                initialAnnualRate={Number(customer.emiSettings?.defaultAnnualInterestRate ?? 12)}
+                maxAnnualRate={Number(customer.emiSettings?.maxAnnualInterestRate ?? 20)}
+                initialDuration={24}
+                allowLoanApplication={true}
+                onSubmitLoanApplication={handleLoanApplicationSubmit}
+                submittingApplication={submittingLoanApp}
+                lang={lang}
+                compact={true}
+              />
 
-                <div>
-                  <div className="flex justify-between mb-1 text-xs">
-                    <span className="text-slate-500">{t.downPaymentLabel}</span>
-                    <span className="font-bold text-slate-800 dark:text-white">{formatCurrency(calcDownPayment, false)}</span>
-                  </div>
-                  <input
-                    type="range"
-                    min="10000"
-                    max={calcCost - 20000}
-                    step="5000"
-                    value={calcDownPayment}
-                    onChange={(e) => setCalcDownPayment(Number(e.target.value))}
-                    className="w-full h-1.5 bg-slate-200 dark:bg-slate-800 rounded-lg appearance-none cursor-pointer accent-teal-600"
-                  />
-                </div>
-
-                <div>
-                  <div className="flex justify-between items-center mb-1 text-xs">
-                    <span className="text-slate-500">{t.durationLabel}</span>
-                    <span className="font-bold text-slate-800 dark:text-white">
-                      {calcMonths} {t.monthsSuffix} {calcMonths >= 12 ? `(${(calcMonths / 12).toFixed(1).replace('.0', '')} ${lang === 'ta' ? 'ஆண்டுகள்' : 'Yrs'})` : ''}
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min="3"
-                    max="120"
-                    step="3"
-                    value={calcMonths}
-                    onChange={(e) => setCalcMonths(Number(e.target.value))}
-                    className="w-full h-1.5 bg-slate-200 dark:bg-slate-800 rounded-lg appearance-none cursor-pointer accent-teal-600"
-                  />
-                  <div className="flex justify-between text-[10px] text-slate-400 font-mono mt-1">
-                    <span>3 Mo</span>
-                    <span>36M (3Y)</span>
-                    <span>60M (5Y)</span>
-                    <span>84M (7Y)</span>
-                    <span>120M (10Y)</span>
-                  </div>
-                  <div className="flex flex-wrap gap-1 mt-2">
-                    {[12, 24, 36, 48, 60, 72, 84, 96, 108, 120].map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        onClick={() => setCalcMonths(m)}
-                        className={`px-2 py-0.5 rounded text-[10px] font-bold transition-all ${
-                          calcMonths === m
-                            ? 'bg-teal-600 text-white shadow-sm'
-                            : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-                        }`}
-                      >
-                        {m}M ({m / 12}Y)
-                      </button>
+              {Array.isArray(customer.loanApplications) && customer.loanApplications.length > 0 && (
+                <div className="glass-premium rounded-3xl p-5 shadow-sm space-y-3">
+                  <h4 className="font-bold text-sm text-slate-800 dark:text-white">
+                    My Submitted Solar Loan Applications ({customer.loanApplications.length})
+                  </h4>
+                  <div className="space-y-2">
+                    {customer.loanApplications.map((app) => (
+                      <div key={app._id || app.applicationId} className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-slate-200/60 dark:border-slate-800/60 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div>
+                          <span className="font-mono font-bold text-teal-600 dark:text-teal-400">{app.applicationId}</span>
+                          <p className="font-bold text-slate-800 dark:text-white mt-0.5">
+                            {formatCurrency(app.loanAmount)} @ {app.annualInterestRate}% p.a. • {app.emiDuration}m (EMI: {formatCurrency(app.monthlyEmi)})
+                          </p>
+                          {app.reviewNotes && <p className="text-[11px] text-slate-500 mt-0.5">Owner Note: {app.reviewNotes}</p>}
+                        </div>
+                        <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase ${
+                          app.status.includes('Approved') ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                          : app.status === 'Rejected' ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300'
+                          : 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300'
+                        }`}>
+                          {app.status}
+                        </span>
+                      </div>
                     ))}
                   </div>
                 </div>
-
-                <div className="bg-teal-500/10 border border-teal-500/20 rounded-2xl p-4 flex justify-between items-center">
-                  <div>
-                    <p className="text-[11px] text-slate-400 uppercase tracking-wider">{t.estMonthlyEmi}</p>
-                    <p className="text-[10px] text-slate-500 mt-0.5">{t.reducingBalanceNote}</p>
-                  </div>
-                  <p className="text-2xl font-black text-teal-600 dark:text-teal-400">{formatCurrency(calcEmiResult)}</p>
-                </div>
-              </div>
+              )}
             </div>
 
           </div>

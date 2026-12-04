@@ -39,6 +39,24 @@ export default function EmiHistory() {
     window.print();
   };
 
+  const handleDownloadOfficialReceipt = async (payment) => {
+    try {
+      const id = encodeURIComponent(payment.receiptId || `EMI-${payment.emiNumber}`);
+      const res = await api.get(`/customer/payments/${id}/receipt?download=1`, { responseType: 'blob' });
+      const blob = new Blob([res.data], { type: 'text/html;charset=utf-8' });
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `MRS-SOLAR-Receipt-${payment.receiptId || `EMI-${payment.emiNumber}`}.html`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err) {
+      alert(err.response?.data?.message || 'Could not download receipt file.');
+    }
+  };
+
   if (loading) {
     return (
       <div className="flex justify-center items-center h-96">
@@ -106,13 +124,23 @@ export default function EmiHistory() {
                       </span>
                     </td>
                     <td className="px-6 py-4 text-center">
-                      <button
-                        onClick={() => setSelectedReceipt(payment)}
-                        className="inline-flex items-center space-x-1 text-xs font-bold text-teal-600 dark:text-teal-400 hover:text-teal-800 dark:hover:text-teal-300 bg-teal-50 dark:bg-teal-950/40 border border-teal-200/30 px-3 py-1.5 rounded-xl transition-all"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        <span>{t.downloadBtn}</span>
-                      </button>
+                      <div className="inline-flex items-center space-x-1.5">
+                        <button
+                          onClick={() => setSelectedReceipt(payment)}
+                          className="inline-flex items-center space-x-1 text-xs font-bold text-teal-600 dark:text-teal-400 hover:text-teal-800 dark:hover:text-teal-300 bg-teal-50 dark:bg-teal-950/40 border border-teal-200/30 px-2.5 py-1.5 rounded-xl transition-all"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          <span>{t.viewBtn || 'View'}</span>
+                        </button>
+                        <button
+                          onClick={() => handleDownloadOfficialReceipt(payment)}
+                          className="inline-flex items-center space-x-1 text-xs font-bold text-emerald-600 dark:text-emerald-400 hover:text-emerald-800 dark:hover:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200/30 px-2.5 py-1.5 rounded-xl transition-all"
+                          title="Download Official Receipt File"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>{t.downloadBtn}</span>
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))

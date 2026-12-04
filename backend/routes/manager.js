@@ -14,6 +14,10 @@ import {
   managerCustomerCreateSchema,
   managerWorkerCreateSchema
 } from '../schemas/mrsSolarSchemas.js';
+import {
+  computeCustomerLoanSnapshot,
+  getEmiSettings
+} from '../utils/emiSettings.js';
 
 const router = express.Router();
 
@@ -1078,5 +1082,210 @@ router.get('/activity-logs', async (req, res) => {
     res.status(500).json({ message: 'Failed to load activity logs' });
   }
 });
+
+/**
+ * 14. Smart EMI Tracking & Collection Reports (Manager Portal)
+ * Managers can track payment status, upcoming EMIs, overdue follow-ups, and collection reports,
+ * but CANNOT modify approved loan interest rates or exceed Owner permissions.
+ */
+router.get('/emi-overview', async (req, res) => {
+  try {
+    const now = new Date();
+    const sevenDaysLater = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+    const [customers, payments, settings] = await Promise.all([
+      db.find('customers'),
+      db.find('payments'),
+      getEmiSettings()
+    ]);
+
+    const onlyMyAssigned = String(req.query.scope || '').toLowerCase() === 'assigned';
+    const userId = req.user?.employeeId || req.user?.userId || '';
+    const filteredCustomers = onlyMyAssigned && userId
+      ? customers.filter((c) => !c.assignedManagerId || c.assignedManagerId === userId)
+      : customers;
+
+    let totalExpectedEmi = 0;
+    let totalCollected = 0;
+    let totalPending = 0;
+    let totalOverdue = 0;
+    const upcomingEmis = [];
+    const overdueEmis = [];
+
+    const customerSummaries = filteredCustomers.map((c) => {
+      const snap = computeCustomerLoanSnapshot(c, now);
+      totalExpectedEmi += snap.totalExpectedRepayment;
+      totalCollected += snap.totalAmountPaid;
+      totalPending += snap.totalPendingAmount;
+      totalOverdue += snap.totalOverdueAmount;
+
+      for (const emi of snap.liveCustomer.emiSchedule || []) {
+        if (emi.status === 'Paid') continue;
+        const dueDateObj = new Date(emi.dueDate);
+        if (emi.status === 'Overdue') {
+          overdueEmis.push({
+            customerId: c.customerId,
+            fullName: c.fullName,
+            mobileNumber: c.mobileNumber,
+            district: c.district || '',
+            emiNumber: emi.emiNumber,
+            dueDate: emi.dueDate,
+            emiAmount: Number(emi.emiAmount || 0),
+            lateFee: Number(emi.lateFee || 0),
+            totalOutstanding: Number(emi.totalOutstanding ?? emi.emiAmount ?? 0),
+            daysLate: Number(emi.daysLate || 0),
+            status: emi.status
+          });
+        } else if (dueDateObj <= sevenDaysLater) {
+          const daysUntilDue = Math.max(0, Math.ceil((dueDateObj.getTime() - now.getTime()) / (1000 * 60 * 60 * 24)));
+          upcomingEmis.push({
+            customerId: c.customerId,
+            fullName: c.fullName,
+            mobileNumber: c.mobileNumber,
+            district: c.district || '',
+            emiNumber: emi.emiNumber,
+            dueDate: emi.dueDate,
+            emiAmount: Number(emi.emiAmount || 0),
+            totalOutstanding: Number(emi.totalOutstanding ?? emi.emiAmount ?? 0),
+            daysUntilDue,
+            status: emi.status
+          });
+        }
+      }
+
+      return {
+        customerId: snap.customerId,
+        fullName: snap.fullName,
+        mobileNumber: snap.mobileNumber,
+        email: snap.email,
+        district: snap.district,
+        solarCapacity: snap.solarCapacity,
+        loanAmount: snap.loanAmount,
+        monthlyEmi: snap.monthlyEmi,
+        emiDuration: snap.emiDuration,
+        loanStatus: snap.loanStatus,
+        paymentStatus: snap.paymentStatus,
+        rateDisplay: snap.rateInfo.displayLabel,
+        annualInterestRate: snap.rateInfo.annualRate,
+        paidCount: snap.paidCount,
+        pendingCount: snap.pendingCount,
+        overdueCount: snap.overdueCount,
+        partiallyPaidCount: snap.partiallyPaidCount,
+        totalAmountPaid: snap.totalAmountPaid,
+        totalPendingAmount: snap.totalPendingAmount,
+        totalOverdueAmount: snap.totalOverdueAmount,
+        remainingBalance: snap.remainingBalance,
+        nextDueDate: snap.nextDueDate,
+        nextEmiNumber: snap.nextEmiNumber,
+        nextEmiAmount: snap.nextEmiAmount,
+        assignedWorkerName: snap.assignedWorkerName
+      };
+    });
+
+    upcomingEmis.sort((a, b) => new Date(a.dueDate) - new Date(b.dueDate));
+    overdueEmis.sort((a, b) => b.daysLate - a.daysLate);
+
+    const monthMap = {};
+    for (const p of payments) {
+      if (!p.paymentDate) continue;
+      const monthKey = String(p.paymentDate).slice(0, 7);
+      if (!monthMap[monthKey]) {
+        monthMap[monthKey] = { month: monthKey, count: 0, totalCollected: 0, principalCollected: 0, interestCollected: 0, lateFees: 0 };
+      }
+      monthMap[monthKey].count += 1;
+      monthMap[monthKey].totalCollected += Number(p.paidAmount || 0);
+      monthMap[monthKey].principalCollected += Number(p.principalPaid || 0);
+      monthMap[monthKey].interestCollected += Number(p.interestPaid || 0);
+      monthMap[monthKey].lateFees += Number(p.lateFeePaid || 0);
+    }
+
+    res.json({
+      readOnlyRateCapNotice: `Interest rates are strictly governed by the Owner (max ${settings.maxAnnualInterestRate}% p.a.). Managers cannot modify rates.`,
+      settings: {
+        defaultAnnualInterestRate: settings.defaultAnnualInterestRate,
+        maxAnnualInterestRate: settings.maxAnnualInterestRate,
+        allowedDurations: settings.allowedDurations
+      },
+      summary: {
+        totalTrackedCustomers: customerSummaries.length,
+        totalExpectedEmi: Math.round(totalExpectedEmi * 100) / 100,
+        totalCollected: Math.round(totalCollected * 100) / 100,
+        totalPending: Math.round(totalPending * 100) / 100,
+        totalOverdue: Math.round(totalOverdue * 100) / 100,
+        upcomingCount: upcomingEmis.length,
+        overdueCount: overdueEmis.length
+      },
+      customers: customerSummaries,
+      upcomingEmis,
+      overdueEmis,
+      monthlyCollectionReport: Object.values(monthMap).sort((a, b) => b.month.localeCompare(a.month))
+    });
+  } catch (err) {
+    console.error('Manager EMI overview error:', err);
+    res.status(500).json({ message: 'Failed to load EMI overview' });
+  }
+});
+
+router.get('/emi-collection-report', async (req, res) => {
+  try {
+    const [customers, payments] = await Promise.all([db.find('customers'), db.find('payments')]);
+    const now = new Date();
+    const rows = customers.map((c) => {
+      const snap = computeCustomerLoanSnapshot(c, now);
+      return {
+        customerId: snap.customerId,
+        fullName: snap.fullName,
+        mobileNumber: snap.mobileNumber,
+        district: snap.district,
+        loanAmount: snap.loanAmount,
+        interestRate: snap.rateInfo.displayLabel,
+        monthlyEmi: snap.monthlyEmi,
+        totalPaid: snap.totalAmountPaid,
+        pendingAmount: snap.totalPendingAmount,
+        overdueAmount: snap.totalOverdueAmount,
+        remainingBalance: snap.remainingBalance,
+        nextDueDate: snap.nextDueDate || '-',
+        paymentStatus: snap.paymentStatus
+      };
+    });
+
+    if (String(req.query.format || '').toLowerCase() === 'csv') {
+      const headers = ['Customer ID', 'Customer Name', 'Mobile', 'District', 'Loan Amount', 'Rate', 'Monthly EMI', 'Total Paid', 'Pending Amount', 'Overdue Amount', 'Remaining Balance', 'Next Due Date', 'Status'];
+      const escCsv = (val) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+      const csvLines = [
+        headers.join(','),
+        ...rows.map((r) => [
+          r.customerId, r.fullName, r.mobileNumber, r.district,
+          r.loanAmount, r.interestRate, r.monthlyEmi, r.totalPaid,
+          r.pendingAmount, r.overdueAmount, r.remainingBalance, r.nextDueDate, r.paymentStatus
+        ].map(escCsv).join(','))
+      ];
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="MRS-SOLAR-Collection-Report-${new Date().toISOString().split('T')[0]}.csv"`);
+      return res.send(csvLines.join('\n'));
+    }
+
+    res.json({
+      generatedAt: now.toISOString(),
+      totalRecords: rows.length,
+      totalTransactions: payments.length,
+      rows
+    });
+  } catch (err) {
+    console.error('Manager collection report error:', err);
+    res.status(500).json({ message: 'Failed to generate collection report' });
+  }
+});
+
+// Explicit RBAC guards preventing Managers from modifying interest rates or loan approvals
+const rejectManagerRateMutation = (req, res) => {
+  return res.status(403).json({
+    message: 'Access Denied: Only the Owner can modify interest rates (max 20% p.a.) or approve/alter solar loan terms.'
+  });
+};
+
+router.post('/emi-settings', rejectManagerRateMutation);
+router.put('/emi-settings', rejectManagerRateMutation);
+router.put('/customers/:id/loan-terms', rejectManagerRateMutation);
+router.post('/loan-applications/:id/review', rejectManagerRateMutation);
 
 export default router;

@@ -90,10 +90,20 @@ class JsonDatabaseEngine {
     }
 
     const writePromise = writeQueues[collection].then(async () => {
-      const tempPath = `${filePath}.tmp`;
+      const tempPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
+      const payload = JSON.stringify(data, null, 2);
       try {
-        await fs.writeFile(tempPath, JSON.stringify(data, null, 2), 'utf-8');
-        await fs.rename(tempPath, filePath);
+        await fs.writeFile(tempPath, payload, 'utf-8');
+        try {
+          await fs.rename(tempPath, filePath);
+        } catch (renameErr) {
+          if (renameErr.code === 'EPERM' || renameErr.code === 'EACCES') {
+            await fs.writeFile(filePath, payload, 'utf-8');
+            try { await fs.unlink(tempPath); } catch {}
+          } else {
+            throw renameErr;
+          }
+        }
       } catch (err) {
         console.error(`Error writing collection ${collection}:`, err);
         try { await fs.unlink(tempPath); } catch {}
@@ -231,7 +241,7 @@ async function initMySQLTables() {
     'employee_monthly_targets', 'installation_verifications', 'monthly_performance',
     'salary_structures', 'payroll_records', 'payroll_adjustments', 'payroll_approvals',
     'employee_upi_details', 'payout_transactions', 'payout_webhook_logs', 'payroll_batches',
-    'worker_applications', 'worker_application_otps'
+    'worker_applications', 'worker_application_otps', 'loan_applications'
   ];
   
   try {

@@ -9,6 +9,7 @@ import {
   MessageCircle, Send, Globe, Eye, Download, FolderArchive, ExternalLink, HardHat
 } from 'lucide-react';
 import { generateEmiReminderMessage, generatePaymentReceiptMessage, generateWelcomeKitMessage, openWhatsApp } from '../../utils/whatsapp.js';
+import { formatInterestRateLabel } from '../../utils/emiCalculator.js';
 import { translations, getLanguage } from '../../utils/translations.js';
 import { compressImageFile } from '../../utils/imageCompressor.js';
 import { launchTnebQuickPay } from '../../utils/tneb.js';
@@ -589,7 +590,7 @@ export default function CustomerDetails() {
             </div>
             <div className="flex justify-between">
               <span className="text-slate-500">Interest rate</span>
-              <span className="font-semibold text-slate-800 dark:text-slate-200">{customer.interestRate}% / mo</span>
+              <span className="font-semibold text-slate-800 dark:text-slate-200">{formatInterestRateLabel(customer)}</span>
             </div>
             <div className="flex justify-between">
               <span className="text-slate-500">EMI Duration</span>
@@ -1161,9 +1162,34 @@ export default function CustomerDetails() {
               </div>
 
               {customer?.submittedUtr && (customer?.requestingEmi === selectedEmi?.emiNumber || !customer?.requestingEmi) && (
-                <div className="p-2.5 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 rounded-xl text-xs flex items-center space-x-2 border border-blue-200 dark:border-blue-900/50">
-                  <CreditCard className="w-4 h-4 shrink-0 text-blue-600 dark:text-blue-400" />
-                  <span>Customer submitted UTR: <strong className="font-mono">{customer.submittedUtr}</strong></span>
+                <div className="p-2.5 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 rounded-xl text-xs flex flex-col gap-2 border border-blue-200 dark:border-blue-900/50">
+                  <div className="flex items-center space-x-2">
+                    <CreditCard className="w-4 h-4 shrink-0 text-blue-600 dark:text-blue-400" />
+                    <span>Customer submitted UTR: <strong className="font-mono">{customer.submittedUtr}</strong> ({customer.utrStatus || 'Pending Verification'})</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const reason = window.prompt('Enter reason for rejecting submitted UTR (EMI remains unpaid):', 'UTR not credited in bank statement');
+                      if (!reason || reason.trim().length < 3) return;
+                      try {
+                        await api.post('/admin/payments/reject-utr', {
+                          customerId: customer.customerId,
+                          emiNumber: selectedEmi.emiNumber,
+                          utrNumber: customer.submittedUtr,
+                          reason: reason.trim()
+                        });
+                        alert('Submitted UTR rejected. EMI status remains unpaid.');
+                        setShowMarkModal(false);
+                        fetchCustomerDetails();
+                      } catch (err) {
+                        alert(err.response?.data?.message || 'Failed to reject UTR.');
+                      }
+                    }}
+                    className="self-start px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold text-[11px]"
+                  >
+                    Reject Unverified UTR (Keep Unpaid)
+                  </button>
                 </div>
               )}
 

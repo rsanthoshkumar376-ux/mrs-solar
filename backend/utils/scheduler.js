@@ -1,6 +1,6 @@
 import { db } from '../database/db.js';
 import { recalculateCustomerEmiStatus } from './calculations.js';
-import { sendDueReminderEmail } from './email.js';
+import { sendDueReminderEmail, sendOverdueReminderEmail } from './email.js';
 import { evaluateScheduledPayrollCycle } from './salaryPerformanceEngine.js';
 
 /**
@@ -36,6 +36,7 @@ export function getISTDateString(date = new Date()) {
 export async function runDailyInterestAndPenaltyCheck(checkDate = new Date(), options = {}) {
   const force = Boolean(options.force);
   const triggeredBy = options.triggeredBy || 'internal-scheduler';
+  const onlyCustomerId = options.onlyCustomerId ? String(options.onlyCustomerId) : null;
   const auditDate = getISTDateString(checkDate);
 
   console.log(`[Scheduler] Initiating daily audit for date: ${auditDate} (Triggered by: ${triggeredBy}, Force: ${force})`);
@@ -65,7 +66,16 @@ export async function runDailyInterestAndPenaltyCheck(checkDate = new Date(), op
   });
 
   try {
-    const customers = await db.find('customers');
+    const [rawCustomers, existingNotifications] = await Promise.all([
+      db.find('customers'),
+      db.find('notifications')
+    ]);
+    const customers = onlyCustomerId
+      ? rawCustomers.filter((c) => c.customerId === onlyCustomerId || c._id === onlyCustomerId)
+      : rawCustomers;
+    const seenNotifKeys = new Set(
+      (existingNotifications || []).map((n) => `${n.customerId || ''}|${n.type || ''}|${n.emiNumber ?? ''}`)
+    );
     let updatedCount = 0;
     let totalNotificationsCreated = 0;
     let totalPenaltiesCalculated = 0;
@@ -83,8 +93,9 @@ export async function runDailyInterestAndPenaltyCheck(checkDate = new Date(), op
       }
       updatedCount++;
 
-      // Generate strictly deduplicated notifications
-      const notifCount = await processCustomerNotifications(customer._id, customer, evaluatedCustomer, checkDate);
+      // Generate strictly deduplicated notifications keyed by customer.customerId (e.g. SOL-1001)
+      const targetCustomerId = customer.customerId || customer._id;
+      const notifCount = await processCustomerNotifications(targetCustomerId, customer, evaluatedCustomer, checkDate, seenNotifKeys);
       totalNotificationsCreated += notifCount;
     }
 
@@ -135,30 +146,67 @@ export async function runDailyInterestAndPenaltyCheck(checkDate = new Date(), op
  *
  * @returns {Promise<number>} Number of newly created notifications
  */
-async function processCustomerNotifications(customerId, oldCustomer, newCustomer, checkDate) {
+async function processCustomerNotifications(customerId, oldCustomer, newCustomer, checkDate, seenNotifKeys = null) {
   let createdCount = 0;
-  const todayStr = checkDate.toISOString().split('T')[0];
+  const todayStr = getISTDateString(checkDate);
 
-  const tomorrow = new Date(checkDate);
-  tomorrow.setDate(tomorrow.getDate() + 1);
-  const tomorrowStr = tomorrow.toISOString().split('T')[0];
+  const hasNotif = async (type, emiNumber = undefined) => {
+    const key = `${customerId}|${type}|${emiNumber ?? ''}`;
+    if (seenNotifKeys) {
+      return seenNotifKeys.has(key);
+    }
+    const q = emiNumber !== undefined ? { customerId, type, emiNumber } : { customerId, type };
+    return Boolean(await db.findOne('notifications', q));
+  };
 
-  const threeDaysLater = new Date(checkDate);
-  threeDaysLater.setDate(threeDaysLater.getDate() + 3);
-  const threeDaysLaterStr = threeDaysLater.toISOString().split('T')[0];
+  const markNotifSeen = (type, emiNumber = undefined) => {
+    if (seenNotifKeys) {
+      seenNotifKeys.add(`${customerId}|${type}|${emiNumber ?? ''}`);
+    }
+  };
+
+  const shiftIstDays = (days) => {
+    const shifted = new Date(checkDate.getTime() + days * 24 * 60 * 60 * 1000);
+    return getISTDateString(shifted);
+  };
+
+  const tomorrowStr = shiftIstDays(1);
+  const threeDaysLaterStr = shiftIstDays(3);
+  const sevenDaysLaterStr = shiftIstDays(7);
 
   // Check EMIs in schedule
   for (const emi of Array.isArray(newCustomer?.emiSchedule) ? newCustomer.emiSchedule : []) {
     if (emi.status === 'Paid') continue;
 
+    // 0. EMI due in 7 days → Customer Reminder (notification + email)
+    if (emi.dueDate === sevenDaysLaterStr) {
+      if (!(await hasNotif('EMI_Reminder_7d', emi.emiNumber))) {
+        await db.create('notifications', {
+          customerId,
+          role: 'customer',
+          title: 'Upcoming EMI Notice (7 Days)',
+          message: `Advance reminder: Your EMI #${emi.emiNumber} of ₹${emi.emiAmount.toLocaleString('en-IN')} is due in 7 days on ${emi.dueDate}.`,
+          type: 'EMI_Reminder_7d',
+          emiNumber: emi.emiNumber,
+          read: false
+        });
+        markNotifSeen('EMI_Reminder_7d', emi.emiNumber);
+        createdCount++;
+
+        if (newCustomer.email && process.env.NODE_ENV !== 'test') {
+          sendDueReminderEmail(newCustomer, emi, {
+            daysUntilDue: 7,
+            idempotencyKey: `due7d:${customerId}:${emi.emiNumber}:${emi.dueDate}`
+          }).catch(err =>
+            console.warn(`[Email] 7-day reminder failed for ${newCustomer.customerId}:`, err.message)
+          );
+        }
+      }
+    }
+
     // 1. EMI due in 3 days → Customer Reminder (notification + email)
     if (emi.dueDate === threeDaysLaterStr) {
-      const exists = await db.findOne('notifications', {
-        customerId,
-        type: 'EMI_Reminder_3d',
-        emiNumber: emi.emiNumber
-      });
-      if (!exists) {
+      if (!(await hasNotif('EMI_Reminder_3d', emi.emiNumber))) {
         await db.create('notifications', {
           customerId,
           role: 'customer',
@@ -168,11 +216,15 @@ async function processCustomerNotifications(customerId, oldCustomer, newCustomer
           emiNumber: emi.emiNumber,
           read: false
         });
+        markNotifSeen('EMI_Reminder_3d', emi.emiNumber);
         createdCount++;
 
         // Send 3-day advance email reminder
-        if (newCustomer.email) {
-          sendDueReminderEmail(newCustomer, emi).catch(err =>
+        if (newCustomer.email && process.env.NODE_ENV !== 'test') {
+          sendDueReminderEmail(newCustomer, emi, {
+            daysUntilDue: 3,
+            idempotencyKey: `due3d:${customerId}:${emi.emiNumber}:${emi.dueDate}`
+          }).catch(err =>
             console.warn(`[Email] 3-day reminder failed for ${newCustomer.customerId}:`, err.message)
           );
         }
@@ -181,12 +233,7 @@ async function processCustomerNotifications(customerId, oldCustomer, newCustomer
 
     // 2. EMI due today → Send "Due Today" email to customer + notify admin
     if (emi.dueDate === todayStr) {
-      const existsToday = await db.findOne('notifications', {
-        customerId,
-        type: 'EMI_Due_Today',
-        emiNumber: emi.emiNumber
-      });
-      if (!existsToday) {
+      if (!(await hasNotif('EMI_Due_Today', emi.emiNumber))) {
         await db.create('notifications', {
           customerId,
           role: 'customer',
@@ -196,11 +243,15 @@ async function processCustomerNotifications(customerId, oldCustomer, newCustomer
           emiNumber: emi.emiNumber,
           read: false
         });
+        markNotifSeen('EMI_Due_Today', emi.emiNumber);
         createdCount++;
 
         // Send "Due Today" email directly to customer's Gmail
-        if (newCustomer.email) {
-          sendDueReminderEmail(newCustomer, emi).catch(err =>
+        if (newCustomer.email && process.env.NODE_ENV !== 'test') {
+          sendDueReminderEmail(newCustomer, emi, {
+            daysUntilDue: 0,
+            idempotencyKey: `due0d:${customerId}:${emi.emiNumber}:${emi.dueDate}`
+          }).catch(err =>
             console.warn(`[Email] Due-today email failed for ${newCustomer.customerId}:`, err.message)
           );
         }
@@ -209,12 +260,7 @@ async function processCustomerNotifications(customerId, oldCustomer, newCustomer
 
     // 3. EMI due tomorrow → Owner/admin notification
     if (emi.dueDate === tomorrowStr) {
-      const exists = await db.findOne('notifications', {
-        customerId,
-        type: 'Owner_Due_Tomorrow',
-        emiNumber: emi.emiNumber
-      });
-      if (!exists) {
+      if (!(await hasNotif('Owner_Due_Tomorrow', emi.emiNumber))) {
         await db.create('notifications', {
           role: 'admin',
           customerId,
@@ -224,6 +270,7 @@ async function processCustomerNotifications(customerId, oldCustomer, newCustomer
           emiNumber: emi.emiNumber,
           read: false
         });
+        markNotifSeen('Owner_Due_Tomorrow', emi.emiNumber);
         createdCount++;
       }
     }
@@ -234,39 +281,42 @@ async function processCustomerNotifications(customerId, oldCustomer, newCustomer
       const daysOverdue = Math.max(0, Math.floor(diffTime / (1000 * 60 * 60 * 24)));
 
       if (daysOverdue > 0) {
-        const custOverdueExists = await db.findOne('notifications', {
-          customerId,
-          type: `Customer_Overdue_${daysOverdue}d`,
-          emiNumber: emi.emiNumber
-        });
-        if (!custOverdueExists) {
+        const custType = `Customer_Overdue_${daysOverdue}d`;
+        if (!(await hasNotif(custType, emi.emiNumber))) {
           await db.create('notifications', {
             customerId,
             role: 'customer',
             title: 'Overdue EMI Alert',
             message: `Your EMI #${emi.emiNumber} of ₹${emi.emiAmount.toLocaleString('en-IN')} is late by ${daysOverdue} days. Late penalty: ₹${emi.lateFee.toLocaleString('en-IN')}.`,
-            type: `Customer_Overdue_${daysOverdue}d`,
+            type: custType,
             emiNumber: emi.emiNumber,
             read: false
           });
+          markNotifSeen(custType, emi.emiNumber);
           createdCount++;
+
+          if (newCustomer.email && process.env.NODE_ENV !== 'test' && (daysOverdue === 1 || daysOverdue % 3 === 0)) {
+            sendOverdueReminderEmail(newCustomer, emi, {
+              daysOverdue,
+              idempotencyKey: `overdue:${customerId}:${emi.emiNumber}:${daysOverdue}d`
+            }).catch(err =>
+              console.warn(`[Email] Overdue alert failed for ${newCustomer.customerId}:`, err.message)
+            );
+          }
         }
 
-        const ownerOverdueExists = await db.findOne('notifications', {
-          customerId,
-          type: `Owner_Overdue_${daysOverdue}d`,
-          emiNumber: emi.emiNumber
-        });
-        if (!ownerOverdueExists) {
+        const ownerType = `Owner_Overdue_${daysOverdue}d`;
+        if (!(await hasNotif(ownerType, emi.emiNumber))) {
           await db.create('notifications', {
             role: 'admin',
             customerId,
             title: 'Customer Overdue Alert',
             message: `Customer ${newCustomer.fullName} (ID: ${newCustomer.customerId}) is overdue on EMI #${emi.emiNumber} by ${daysOverdue} days. Late fee: ₹${emi.lateFee.toLocaleString('en-IN')}.`,
-            type: `Owner_Overdue_${daysOverdue}d`,
+            type: ownerType,
             emiNumber: emi.emiNumber,
             read: false
           });
+          markNotifSeen(ownerType, emi.emiNumber);
           createdCount++;
         }
       }

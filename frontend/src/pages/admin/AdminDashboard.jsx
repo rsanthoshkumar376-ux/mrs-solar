@@ -23,6 +23,7 @@ const OperationsMapPanel = React.lazy(() => import('../../components/OperationsM
 const ExcelReportsCenter = React.lazy(() => import('../../components/ExcelReportsCenter.jsx'));
 const OwnerSalaryPerformanceControl = React.lazy(() => import('../../components/OwnerSalaryPerformanceControl.jsx'));
 const WorkerRecruitmentPanel = React.lazy(() => import('../../components/WorkerRecruitmentPanel.jsx'));
+const OwnerEmiManagementPanel = React.lazy(() => import('../../components/OwnerEmiManagementPanel.jsx'));
 
 export default function AdminDashboard() {
   const navigate = useNavigate();
@@ -758,6 +759,17 @@ export default function AdminDashboard() {
         </div>
 
       </div>
+
+      {/* SMART EMI & SOLAR LOAN MANAGEMENT CONSOLE (0% - 20% p.a. Owner Governance) */}
+      <React.Suspense
+        fallback={
+          <div className="glass-premium rounded-3xl p-6 text-center text-xs font-bold text-slate-500">
+            Loading Smart EMI & Solar Loan Console...
+          </div>
+        }
+      >
+        <OwnerEmiManagementPanel onPortfolioUpdated={fetchDashboardData} lang={lang} />
+      </React.Suspense>
 
       {/* CHARTS & RECENT ALERTS SPLIT GRID */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
